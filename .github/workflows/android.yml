@@ -1,39 +1,39 @@
 name: Build Android APK
 
-on:
-workflow_dispatch:
-push:
-branches: [main]
+on: [push, workflow_dispatch]
+
+permissions:
+  contents: read
 
 jobs:
-build:
-runs-on: ubuntu-latest
+  build:
+    runs-on: ubuntu-latest
 
-steps:
-  - name: Checkout
-    uses: actions/checkout@v4
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-  - name: Extract Android project
-    run: |
-      unzip Smart_Attendance_Caller_GitHub_Ready.zip
-      ls -la
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
 
-  - name: Set up Java
-    uses: actions/setup-java@v4
-    with:
-      distribution: temurin
-      java-version: '17'
+      - name: Extract project ZIP
+        run: |
+          mkdir extracted
+          unzip -o Smart_Attendance_Caller_GitHub_Ready.zip -d extracted
 
-  - name: Set up Gradle
-    uses: gradle/actions/setup-gradle@v4
-    with:
-      gradle-version: '8.7'
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
 
-  - name: Build APK
-    run: gradle -p SmartAttendanceCaller assembleDebug
+      - name: Build Android APK
+        run: gradle -p extracted/SmartAttendanceCaller assembleDebug
 
-  - name: Upload APK
-    uses: actions/upload-artifact@v4
-    with:
-      name: SmartAttendanceCaller-debug-apk
-      path: SmartAttendanceCaller/app/build/outputs/apk/debug/app-debug.apk
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartAttendanceCaller-APK
+          path: extracted/SmartAttendanceCaller/app/build/outputs/apk/debug/app-debug.apk
