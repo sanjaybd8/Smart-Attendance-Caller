@@ -9,10 +9,15 @@ import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.telephony.PhoneNumberUtils;
 import android.text.InputType;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
 import android.widget.*;
 import java.io.*;
@@ -33,8 +38,22 @@ public class MainActivity extends Activity {
         "Not obtained"
     };
 
-    DB db; LinearLayout page; TextView status; ArrayList<Student> queue = new ArrayList<>();
-    int index = 0; Student current; boolean parentStage = false;
+    // Theme Palette
+    static final int COLOR_PRIMARY = Color.parseColor("#1A365D");     // Deep Navy
+    static final int COLOR_ACCENT = Color.parseColor("#2B6CB0");      // Royal Blue
+    static final int COLOR_SUCCESS = Color.parseColor("#2F855A");     // Emerald Green
+    static final int COLOR_BG = Color.parseColor("#F4F6F9");          // Soft Gray Background
+    static final int COLOR_CARD = Color.WHITE;
+    static final int COLOR_TEXT = Color.parseColor("#1A202C");
+    static final int COLOR_MUTED = Color.parseColor("#64748B");
+    static final int COLOR_BORDER = Color.parseColor("#E2E8F0");
+
+    DB db;
+    TextView statStudents, statAbsentees, statCalled;
+    ArrayList<Student> queue = new ArrayList<>();
+    int index = 0;
+    Student current;
+    boolean parentStage = false;
     String pendingExport = "";
 
     static class Student {
@@ -47,50 +66,229 @@ public class MainActivity extends Activity {
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
         db = new DB(this);
-        build();
+        buildUI();
+        refreshStats();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        refreshStats();
     }
 
     String today() {
         return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
     }
 
-    void build() {
-        ScrollView sc = new ScrollView(this);
-        page = new LinearLayout(this);
-        page.setPadding(22, 22, 22, 22);
-        page.setOrientation(LinearLayout.VERTICAL);
-        sc.addView(page);
-        setContentView(sc);
+    int dp(int value) {
+        return (int) TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics()
+        );
+    }
+
+    GradientDrawable roundedBg(int fillColor, int radiusDp, int strokeColor) {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(fillColor);
+        gd.setCornerRadius(dp(radiusDp));
+        if (strokeColor != 0) gd.setStroke(dp(1), strokeColor);
+        return gd;
+    }
+
+    void buildUI() {
+        ScrollView scrollView = new ScrollView(this);
+        scrollView.setBackgroundColor(COLOR_BG);
+        scrollView.setFillViewport(true);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(COLOR_BG);
+        scrollView.addView(root);
+
+        // Header Banner
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.VERTICAL);
+        header.setBackgroundColor(COLOR_PRIMARY);
+        header.setPadding(dp(20), dp(28), dp(20), dp(24));
 
         TextView title = new TextView(this);
         title.setText("Smart Attendance Caller");
-        title.setTextSize(25);
-        title.setPadding(0, 0, 0, 14);
-        page.addView(title);
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(22);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        header.addView(title);
 
-        TextView sub = new TextView(this);
-        sub.setText("Offline attendance • Student-first calling • Parent follow-up • Reason tracking");
-        page.addView(sub);
+        TextView subtitle = new TextView(this);
+        subtitle.setText("Offline attendance • Parent follow-up • Reason tracking");
+        subtitle.setTextColor(Color.parseColor("#CBD5E1"));
+        subtitle.setTextSize(13);
+        subtitle.setPadding(0, dp(4), 0, dp(10));
+        header.addView(subtitle);
 
-        addButton("Import student list (CSV)", v -> pick(PICK_STUDENTS));
-        addButton("Import today's attendance (CSV)", v -> pick(PICK_ATTENDANCE));
-        addButton("View students", v -> showStudents());
-        addButton("Show today's absentees", v -> showAbsentees());
-        addButton("Start calling absentees", v -> startQueue());
-        addButton("Export today's report (CSV)", v -> exportReport());
+        TextView dateBadge = new TextView(this);
+        dateBadge.setText("Today: " + today());
+        dateBadge.setTextColor(Color.WHITE);
+        dateBadge.setTextSize(12);
+        dateBadge.setTypeface(Typeface.DEFAULT_BOLD);
+        dateBadge.setPadding(dp(10), dp(4), dp(10), dp(4));
+        dateBadge.setBackground(roundedBg(Color.parseColor("#2C5282"), 12, 0));
+        LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        header.addView(dateBadge, badgeParams);
+        root.addView(header);
 
-        status = new TextView(this);
-        status.setText("\nCSV formats:\nStudents: roll,name,student_phone,parent_phone\nAttendance: roll,status (P/A or Present/Absent)\n\nCalls are placed using your SIM. After each answered call, select the absentee reason and add optional remarks. Android may require you to grant phone permission.");
-        status.setTextSize(14);
-        status.setPadding(0, 20, 0, 10);
-        page.addView(status);
+        // Main Content Container
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(16), dp(16), dp(16), dp(24));
+        root.addView(content);
+
+        // Dashboard Stats Row
+        LinearLayout statsRow = new LinearLayout(this);
+        statsRow.setOrientation(LinearLayout.HORIZONTAL);
+        statsRow.setWeightSum(3f);
+
+        statStudents = createStatCard(statsRow, "Students", COLOR_ACCENT, true);
+        statAbsentees = createStatCard(statsRow, "Absentees", Color.parseColor("#C53030"), true);
+        statCalled = createStatCard(statsRow, "Called Today", COLOR_SUCCESS, false);
+
+        LinearLayout.LayoutParams statsParams = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        statsParams.setMargins(0, 0, 0, dp(16));
+        content.addView(statsRow, statsParams);
+
+        // Card 1: Daily Calling
+        LinearLayout callCard = createSectionCard(content, "DAILY CALLING");
+        addStyledButton(callCard, "Start Calling Absentees", COLOR_ACCENT, Color.WHITE, v -> startQueue());
+        addStyledButton(callCard, "Show Today's Absentees", Color.parseColor("#EDF2F7"), COLOR_TEXT, v -> showAbsentees());
+        addStyledButton(callCard, "View All Students", Color.parseColor("#EDF2F7"), COLOR_TEXT, v -> showStudents());
+
+        // Card 2: Data Import
+        LinearLayout importCard = createSectionCard(content, "DATA IMPORT (CSV)");
+        addStyledButton(importCard, "Import Student List", Color.parseColor("#EDF2F7"), COLOR_TEXT, v -> pick(PICK_STUDENTS));
+        addStyledButton(importCard, "Import Today's Attendance", Color.parseColor("#EDF2F7"), COLOR_TEXT, v -> pick(PICK_ATTENDANCE));
+
+        // Card 3: Reports
+        LinearLayout reportCard = createSectionCard(content, "REPORTS & EXPORT");
+        addStyledButton(reportCard, "Export Today's Report (CSV)", COLOR_SUCCESS, Color.WHITE, v -> exportReport());
+
+        // Footer Format Reference Card
+        LinearLayout infoCard = new LinearLayout(this);
+        infoCard.setOrientation(LinearLayout.VERTICAL);
+        infoCard.setBackground(roundedBg(Color.parseColor("#EBF8FF"), 12, Color.parseColor("#BEE3F8")));
+        infoCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+
+        TextView infoTitle = new TextView(this);
+        infoTitle.setText("CSV Format Guide");
+        infoTitle.setTextColor(COLOR_PRIMARY);
+        infoTitle.setTextSize(13);
+        infoTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        infoCard.addView(infoTitle);
+
+        TextView infoBody = new TextView(this);
+        infoBody.setText("• Students: roll, name, student_phone, parent_phone\n• Attendance: roll, status (P/A or Present/Absent)\n\nCalls use your device SIM. Return to the app after each call to log the outcome and reason.");
+        infoBody.setTextColor(Color.parseColor("#2A4365"));
+        infoBody.setTextSize(12);
+        infoBody.setPadding(0, dp(4), 0, 0);
+        infoCard.addView(infoBody);
+
+        content.addView(infoCard);
+
+        setContentView(scrollView);
     }
 
-    void addButton(String s, View.OnClickListener l) {
+    TextView createStatCard(LinearLayout parent, String label, int accentColor, boolean rightMargin) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER);
+        card.setBackground(roundedBg(COLOR_CARD, 12, COLOR_BORDER));
+        card.setPadding(dp(8), dp(14), dp(8), dp(14));
+
+        TextView valueView = new TextView(this);
+        valueView.setText("0");
+        valueView.setTextColor(accentColor);
+        valueView.setTextSize(22);
+        valueView.setTypeface(Typeface.DEFAULT_BOLD);
+        valueView.setGravity(Gravity.CENTER);
+        card.addView(valueView);
+
+        TextView labelView = new TextView(this);
+        labelView.setText(label);
+        labelView.setTextColor(COLOR_MUTED);
+        labelView.setTextSize(11);
+        labelView.setPadding(0, dp(2), 0, 0);
+        labelView.setGravity(Gravity.CENTER);
+        card.addView(labelView);
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        if (rightMargin) lp.setMargins(0, 0, dp(8), 0);
+        parent.addView(card, lp);
+        return valueView;
+    }
+
+    LinearLayout createSectionCard(LinearLayout parent, String titleText) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(roundedBg(COLOR_CARD, 14, COLOR_BORDER));
+        card.setPadding(dp(16), dp(14), dp(16), dp(12));
+
+        TextView header = new TextView(this);
+        header.setText(titleText);
+        header.setTextColor(COLOR_MUTED);
+        header.setTextSize(11);
+        header.setTypeface(Typeface.DEFAULT_BOLD);
+        header.setPadding(0, 0, 0, dp(10));
+        card.addView(header);
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        lp.setMargins(0, 0, 0, dp(14));
+        parent.addView(card, lp);
+        return card;
+    }
+
+    void addStyledButton(LinearLayout parent, String text, int bgColor, int textColor, View.OnClickListener listener) {
         Button b = new Button(this);
-        b.setText(s);
-        page.addView(b);
-        b.setOnClickListener(l);
+        b.setText(text);
+        b.setTextColor(textColor);
+        b.setTextSize(14);
+        b.setAllCaps(false);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setBackground(roundedBg(bgColor, 10, bgColor == COLOR_CARD ? COLOR_BORDER : 0));
+        b.setPadding(dp(14), dp(12), dp(14), dp(12));
+        b.setStateListAnimator(null);
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        lp.setMargins(0, 0, 0, dp(8));
+        parent.addView(b, lp);
+        b.setOnClickListener(listener);
+    }
+
+    void refreshStats() {
+        if (db == null || statStudents == null) return;
+        SQLiteDatabase r = db.getReadableDatabase();
+
+        statStudents.setText(String.valueOf(queryCount(r, "SELECT COUNT(*) FROM students", null)));
+        statAbsentees.setText(String.valueOf(queryCount(
+            r,
+            "SELECT COUNT(*) FROM attendance WHERE day=? AND present=0",
+            new String[]{today()}
+        )));
+        statCalled.setText(String.valueOf(queryCount(
+            r,
+            "SELECT COUNT(DISTINCT roll) FROM call_log WHERE day=?",
+            new String[]{today()}
+        )));
+    }
+
+    int queryCount(SQLiteDatabase r, String sql, String[] args) {
+        Cursor c = r.rawQuery(sql, args);
+        int count = c.moveToFirst() ? c.getInt(0) : 0;
+        c.close();
+        return count;
     }
 
     void pick(int req) {
@@ -109,9 +307,10 @@ public class MainActivity extends Activity {
             else if (r == SAVE_REPORT) {
                 try (OutputStream os = getContentResolver().openOutputStream(d.getData())) {
                     os.write(pendingExport.getBytes("UTF-8"));
-                    msg("Report exported.");
+                    msg("Report exported successfully.");
                 }
             }
+            refreshStats();
         } catch (Exception e) {
             msg("Import failed: " + e.getMessage());
         }
@@ -183,27 +382,33 @@ public class MainActivity extends Activity {
 
     void showStudents() {
         ArrayList<Student> a = getStudents(false);
+        if (a.isEmpty()) { msg("No students found. Import a student list CSV first."); return; }
         StringBuilder s = new StringBuilder();
-        for (Student x : a) s.append(x.roll).append("  ").append(x.name).append("\n").append(x.student).append(" / Parent: ").append(x.parent).append("\n\n");
-        msg(a.size() + " students\n\n" + s);
+        for (Student x : a) {
+            s.append(x.roll).append("  ").append(x.name).append("\n")
+             .append("Student: ").append(x.student).append("  |  Parent: ").append(x.parent).append("\n\n");
+        }
+        msg(a.size() + " Students\n\n" + s);
     }
 
     void showAbsentees() {
         ArrayList<Student> a = getStudents(true);
+        if (a.isEmpty()) { msg("No absentees found for " + today() + "."); return; }
         StringBuilder s = new StringBuilder();
         for (Student x : a) s.append(x.roll).append("  ").append(x.name).append("\n");
-        msg(a.size() + " absentees today\n\n" + s);
+        msg(a.size() + " Absentees Today (" + today() + ")\n\n" + s);
     }
 
     void startQueue() {
         queue = getStudents(true);
         index = 0;
         parentStage = false;
-        if (queue.isEmpty()) { msg("No absentees found. Import attendance first."); return; }
+        if (queue.isEmpty()) { msg("No absentees found. Import today's attendance first."); return; }
         nextStudent();
     }
 
     void nextStudent() {
+        refreshStats();
         if (index >= queue.size()) { msg("Calling list completed."); return; }
         current = queue.get(index);
         parentStage = false;
@@ -212,10 +417,10 @@ public class MainActivity extends Activity {
 
     void showCallCard() {
         new AlertDialog.Builder(this)
-            .setTitle((index + 1) + " of " + queue.size() + ": " + current.name + " (" + current.roll + ")")
-            .setMessage("Student: " + current.student + "\nParent: " + current.parent + "\n\nCall the student first. If unanswered, choose Parent call. After speaking, record the outcome and reason.")
-            .setPositiveButton("Call student", (x, w) -> placeCall(current.student))
-            .setNeutralButton("Call parent", (x, w) -> { parentStage = true; placeCall(current.parent); })
+            .setTitle((index + 1) + " of " + queue.size() + "  •  " + current.name + " (" + current.roll + ")")
+            .setMessage("Student: " + current.student + "\nParent: " + current.parent + "\n\nCall the student first. If unanswered, call the parent and log the reason.")
+            .setPositiveButton("Call Student", (x, w) -> placeCall(current.student))
+            .setNeutralButton("Call Parent", (x, w) -> { parentStage = true; placeCall(current.parent); })
             .setNegativeButton("Skip", (x, w) -> { log("Skipped", "Not obtained", ""); index++; nextStudent(); })
             .show();
     }
@@ -230,7 +435,7 @@ public class MainActivity extends Activity {
             Intent i = new Intent(Intent.ACTION_CALL, Uri.parse("tel:" + PhoneNumberUtils.stripSeparators(number)));
             startActivity(i);
             new AlertDialog.Builder(this)
-                .setTitle("Call outcome")
+                .setTitle("Call Outcome")
                 .setMessage("When the call ends, return here and select the result.")
                 .setCancelable(false)
                 .setPositiveButton("Answered", (d, w) -> showReasonDialog(parentStage ? "Parent answered" : "Student answered"))
@@ -254,21 +459,36 @@ public class MainActivity extends Activity {
     void showReasonDialog(String callResult) {
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setPadding(48, 24, 48, 12);
+        layout.setPadding(dp(20), dp(14), dp(20), dp(8));
 
         TextView label = new TextView(this);
-        label.setText("Select reason for absence:");
+        label.setText("Absentee Reason");
+        label.setTextColor(COLOR_PRIMARY);
+        label.setTypeface(Typeface.DEFAULT_BOLD);
+        label.setTextSize(13);
         layout.addView(label);
 
         Spinner spinner = new Spinner(this);
+        spinner.setBackground(roundedBg(Color.parseColor("#F8FAFC"), 8, COLOR_BORDER));
+        spinner.setPadding(dp(6), dp(6), dp(6), dp(6));
         ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, ABSENTEE_REASONS);
         spinner.setAdapter(adapter);
-        layout.addView(spinner);
+        LinearLayout.LayoutParams spParams = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        spParams.setMargins(0, dp(6), 0, dp(10));
+        layout.addView(spinner, spParams);
 
         EditText otherInput = new EditText(this);
         otherInput.setHint("Enter reason manually");
+        otherInput.setBackground(roundedBg(Color.WHITE, 8, COLOR_BORDER));
+        otherInput.setPadding(dp(12), dp(10), dp(12), dp(10));
         otherInput.setVisibility(View.GONE);
-        layout.addView(otherInput);
+        LinearLayout.LayoutParams otParams = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        otParams.setMargins(0, 0, 0, dp(10));
+        layout.addView(otherInput, otParams);
 
         spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
@@ -278,17 +498,25 @@ public class MainActivity extends Activity {
         });
 
         TextView remarksLabel = new TextView(this);
-        remarksLabel.setText("Remarks (optional):");
-        remarksLabel.setPadding(0, 20, 0, 0);
+        remarksLabel.setText("Remarks (Optional)");
+        remarksLabel.setTextColor(COLOR_PRIMARY);
+        remarksLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        remarksLabel.setTextSize(13);
         layout.addView(remarksLabel);
 
         EditText remarksInput = new EditText(this);
-        remarksInput.setHint("Additional details (optional)");
+        remarksInput.setHint("Additional notes...");
         remarksInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-        layout.addView(remarksInput);
+        remarksInput.setBackground(roundedBg(Color.WHITE, 8, COLOR_BORDER));
+        remarksInput.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams rmParams = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        rmParams.setMargins(0, dp(6), 0, 0);
+        layout.addView(remarksInput, rmParams);
 
         new AlertDialog.Builder(this)
-            .setTitle(callResult + " - " + current.name)
+            .setTitle(callResult + " • " + current.name)
             .setView(layout)
             .setCancelable(false)
             .setPositiveButton("Save", (d, w) -> {
@@ -302,7 +530,7 @@ public class MainActivity extends Activity {
                 index++;
                 nextStudent();
             })
-            .setNegativeButton("Skip reason", (d, w) -> {
+            .setNegativeButton("Skip Reason", (d, w) -> {
                 log(callResult, "Not obtained", "");
                 index++;
                 nextStudent();
