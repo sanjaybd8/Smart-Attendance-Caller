@@ -373,7 +373,7 @@ public class MainActivity extends Activity {
         SQLiteDatabase r = db.getReadableDatabase();
         String sql = absent
             ? "SELECT s.id,s.roll,s.name,s.student,s.parent FROM students s JOIN attendance a ON s.roll=a.roll WHERE a.day=? AND a.present=0 ORDER BY s.roll"
-            : "SELECT id,roll,name,student,parent FROM students ORDER BY roll";
+            : "SELECT id,roll,name,student,parent FROM students ORDER BY CAST(roll AS INTEGER), roll";
         Cursor c = absent ? r.rawQuery(sql, new String[]{today()}) : r.rawQuery(sql, null);
         while (c.moveToNext()) out.add(new Student(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getString(4)));
         c.close();
