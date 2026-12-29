@@ -48,6 +48,14 @@ public class MainActivity extends Activity {
     static final int COLOR_MUTED = Color.parseColor("#64748B");
     static final int COLOR_BORDER = Color.parseColor("#E2E8F0");
 
+    static final String[] DAYS = {"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+    static final int[] DAY_CONSTANTS = {
+        Calendar.MONDAY, Calendar.TUESDAY, Calendar.WEDNESDAY,
+        Calendar.THURSDAY, Calendar.FRIDAY, Calendar.SATURDAY
+    };
+    static final String[] SLOT_TYPES = {"Lecture", "Practical"};
+    static final int[] REMIND_OPTIONS = {0, 5, 10, 15, 30};
+
     DB db;
     TextView statStudents, statAbsentees, statCalled;
     ArrayList<Student> queue = new ArrayList<>();
@@ -171,6 +179,11 @@ public class MainActivity extends Activity {
         // Card 3: Reports
         LinearLayout reportCard = createSectionCard(content, "REPORTS & EXPORT");
         addStyledButton(reportCard, "Export Today's Report (CSV)", COLOR_SUCCESS, Color.WHITE, v -> exportReport());
+
+        // Card 4: Timetable & Reminders
+        LinearLayout ttCard = createSectionCard(content, "TIMETABLE & ALERTS");
+        addStyledButton(ttCard, "Add Lecture / Practical", COLOR_PRIMARY, Color.WHITE, v -> showAddTimetableDialog());
+        addStyledButton(ttCard, "View / Manage Timetable", Color.parseColor("#EDF2F7"), COLOR_TEXT, v -> showTimetableList());
 
         // Footer Format Reference Card
         LinearLayout infoCard = new LinearLayout(this);
@@ -595,19 +608,142 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this).setMessage(s).setPositiveButton("OK", null).show();
     }
 
+    void ensureNotificationPermission() {
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            if (checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 14);
+            }
+        }
+    }
+
+    void showAddTimetableDialog() {
+        ensureNotificationPermission();
+
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(dp(20), dp(14), dp(20), dp(8));
+
+        Spinner daySpinner = new Spinner(this);
+        daySpinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, DAYS));
+        layout.addView(daySpinner);
+
+        Spinner typeSpinner = new Spinner(this);
+        typeSpinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, SLOT_TYPES));
+        layout.addView(typeSpinner);
+
+        EditText subjInput = new EditText(this);
+        subjInput.setHint("Subject (e.g., Java, MAD Lab)");
+        layout.addView(subjInput);
+
+        EditText roomInput = new EditText(this);
+        roomInput.setHint("Room / Lab (optional)");
+        layout.addView(roomInput);
+
+        final int[] pickedTime = {9, 0};
+        Button timeBtn = new Button(this);
+        timeBtn.setText("Start Time: 09:00");
+        timeBtn.setAllCaps(false);
+        timeBtn.setOnClickListener(v -> new android.app.TimePickerDialog(
+            this,
+            (tp, h, m) -> {
+                pickedTime[0] = h;
+                pickedTime[1] = m;
+                timeBtn.setText(String.format(Locale.US, "Start Time: %02d:%02d", h, m));
+            },
+            pickedTime[0], pickedTime[1], false
+        ).show());
+        layout.addView(timeBtn);
+
+        String[] remindLabels = {"At start time", "5 min before", "10 min before", "15 min before", "30 min before"};
+        Spinner remindSpinner = new Spinner(this);
+        remindSpinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, remindLabels));
+        remindSpinner.setSelection(2); // Default: 10 min before
+        layout.addView(remindSpinner);
+
+        new AlertDialog.Builder(this)
+            .setTitle("Add Lecture / Practical")
+            .setView(layout)
+            .setPositiveButton("Save & Set Alert", (d, w) -> {
+                String subj = subjInput.getText().toString().trim();
+                if (subj.isEmpty()) { msg("Please enter a subject name."); return; }
+                String room = roomInput.getText().toString().trim();
+                int dayPos = daySpinner.getSelectedItemPosition();
+                int dow = DAY_CONSTANTS[dayPos];
+                String type = SLOT_TYPES[typeSpinner.getSelectedItemPosition()];
+                int rb = REMIND_OPTIONS[remindSpinner.getSelectedItemPosition()];
+
+                ContentValues cv = new ContentValues();
+                cv.put("day_of_week", dow);
+                cv.put("hour", pickedTime[0]);
+                cv.put("minute", pickedTime[1]);
+                cv.put("remind_before", rb);
+                cv.put("subject", subj);
+                cv.put("type", type);
+                cv.put("room", room);
+                long id = db.getWritableDatabase().insert("timetable", null, cv);
+
+                String timeStr = String.format(Locale.US, "%02d:%02d", pickedTime[0], pickedTime[1]);
+                TimetableAlarmReceiver.scheduleEntry(this, id, dow, pickedTime[0], pickedTime[1], rb, subj, type, room, timeStr);
+                msg("Reminder set for " + DAYS[dayPos] + " • " + type + ": " + subj + " at " + timeStr);
+            })
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
+    void showTimetableList() {
+        Cursor c = db.getReadableDatabase().rawQuery(
+            "SELECT id,day_of_week,hour,minute,remind_before,subject,type,room FROM timetable ORDER BY day_of_week, hour, minute",
+            null
+        );
+        ArrayList<Long> ids = new ArrayList<>();
+        ArrayList<String> labels = new ArrayList<>();
+        while (c.moveToNext()) {
+            ids.add(c.getLong(0));
+            int dow = c.getInt(1);
+            String dayName = "Day";
+            for (int i = 0; i < DAY_CONSTANTS.length; i++) if (DAY_CONSTANTS[i] == dow) dayName = DAYS[i];
+            String timeStr = String.format(Locale.US, "%02d:%02d", c.getInt(2), c.getInt(3));
+            String room = c.getString(7);
+            labels.add(dayName + " " + timeStr + "  [" + c.getString(6) + "] " + c.getString(5)
+                + (room != null && !room.isEmpty() ? " (" + room + ")" : "")
+                + "\nAlert: " + (c.getInt(4) > 0 ? c.getInt(4) + " min before" : "At start time"));
+        }
+        c.close();
+
+        if (ids.isEmpty()) {
+            msg("No timetable entries added yet.");
+            return;
+        }
+
+        new AlertDialog.Builder(this)
+            .setTitle("Your Timetable (tap to delete)")
+            .setItems(labels.toArray(new String[0]), (d, pos) -> {
+                long delId = ids.get(pos);
+                TimetableAlarmReceiver.cancelEntry(this, delId);
+                db.getWritableDatabase().delete("timetable", "id=?", new String[]{String.valueOf(delId)});
+                msg("Removed entry and cancelled alert.");
+            })
+            .setPositiveButton("Close", null)
+            .show();
+    }
+
     static class DB extends SQLiteOpenHelper {
-        DB(Activity a) { super(a, "attendance.db", null, 2); }
+        DB(Activity a) { super(a, "attendance.db", null, 3); }
 
         public void onCreate(SQLiteDatabase d) {
             d.execSQL("CREATE TABLE students(id INTEGER PRIMARY KEY,roll TEXT UNIQUE,name TEXT,student TEXT,parent TEXT)");
             d.execSQL("CREATE TABLE attendance(id INTEGER PRIMARY KEY,roll TEXT,day TEXT,present INTEGER,UNIQUE(roll,day))");
             d.execSQL("CREATE TABLE call_log(id INTEGER PRIMARY KEY,roll TEXT,day TEXT,result TEXT,reason TEXT,remarks TEXT)");
+            d.execSQL("CREATE TABLE timetable(id INTEGER PRIMARY KEY AUTOINCREMENT,day_of_week INTEGER,hour INTEGER,minute INTEGER,remind_before INTEGER,subject TEXT,type TEXT,room TEXT)");
         }
 
         public void onUpgrade(SQLiteDatabase d, int oldVersion, int newVersion) {
             if (oldVersion < 2) {
                 d.execSQL("ALTER TABLE call_log ADD COLUMN reason TEXT DEFAULT 'Not obtained'");
                 d.execSQL("ALTER TABLE call_log ADD COLUMN remarks TEXT DEFAULT ''");
+            }
+            if (oldVersion < 3) {
+                d.execSQL("CREATE TABLE IF NOT EXISTS timetable(id INTEGER PRIMARY KEY AUTOINCREMENT,day_of_week INTEGER,hour INTEGER,minute INTEGER,remind_before INTEGER,subject TEXT,type TEXT,room TEXT)");
             }
         }
     }
