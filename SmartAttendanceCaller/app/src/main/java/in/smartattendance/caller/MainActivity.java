@@ -728,7 +728,7 @@ public class MainActivity extends Activity {
     }
 
     static class DB extends SQLiteOpenHelper {
-        DB(Activity a) { super(a, "attendance.db", null, 3); }
+        DB(android.content.Context ctx) { super(ctx, "attendance.db", null, 3); }
 
         public void onCreate(SQLiteDatabase d) {
             d.execSQL("CREATE TABLE students(id INTEGER PRIMARY KEY,roll TEXT UNIQUE,name TEXT,student TEXT,parent TEXT)");
