@@ -269,13 +269,7 @@ public class MainActivity extends Activity {
             toggleDrawer(false);
             startActivity(new Intent(this, NotesActivity.class));
         });
-        addDrawerItem("Start Calling Absentees", () -> { toggleDrawer(false); startQueue(); });
-        addDrawerItem("View All Students", () -> { toggleDrawer(false); showStudents(); });
-        addDrawerItem("Today's Absentees", () -> { toggleDrawer(false); showAbsentees(); });
-        addDrawerItem("Import Student List", () -> { toggleDrawer(false); pick(PICK_STUDENTS); });
-        addDrawerItem("Import Attendance", () -> { toggleDrawer(false); pick(PICK_ATTENDANCE); });
-        addDrawerItem("Export Today's Report", () -> { toggleDrawer(false); exportReport(); });
-
+       
         container.addView(drawerPanel, new FrameLayout.LayoutParams(
             drawerWidth, FrameLayout.LayoutParams.MATCH_PARENT
         ));
