@@ -4,25 +4,36 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.TimePickerDialog;
 import android.content.ContentValues;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.*;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.zip.Inflater;
 
 public class TimetableActivity extends Activity {
+    static final int REQ_PICK_PDF = 30;
+
     static final int COLOR_PRIMARY = Color.parseColor("#1A365D");
     static final int COLOR_ACCENT = Color.parseColor("#2B6CB0");
     static final int COLOR_PRACTICAL = Color.parseColor("#6B46C1");
+    static final int COLOR_SUCCESS = Color.parseColor("#2F855A");
     static final int COLOR_BG = Color.parseColor("#F4F6F9");
     static final int COLOR_CARD = Color.WHITE;
     static final int COLOR_TEXT = Color.parseColor("#1A202C");
@@ -42,7 +53,7 @@ public class TimetableActivity extends Activity {
     MainActivity.DB db;
     LinearLayout listContainer;
     LinearLayout tabsContainer;
-    int selectedDayFilter = -1; // -1 = All
+    int selectedDayFilter = -1;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -84,35 +95,51 @@ public class TimetableActivity extends Activity {
         backBtn.setTextSize(20);
         backBtn.setBackgroundColor(Color.TRANSPARENT);
         backBtn.setMinWidth(dp(40));
-        backBtn.setPadding(0, 0, dp(8), 0);
+        backBtn.setPadding(0, 0, dp(6), 0);
         backBtn.setOnClickListener(v -> finish());
-        header.addView(backBtn, new LinearLayout.LayoutParams(dp(42), dp(42)));
+        header.addView(backBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
 
         LinearLayout titleBox = new LinearLayout(this);
         titleBox.setOrientation(LinearLayout.VERTICAL);
         TextView title = new TextView(this);
         title.setText("Weekly Timetable");
         title.setTextColor(Color.WHITE);
-        title.setTextSize(20);
+        title.setTextSize(19);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         titleBox.addView(title);
 
         TextView subtitle = new TextView(this);
         subtitle.setText("Lectures • Practicals • Auto Reminders");
         subtitle.setTextColor(Color.parseColor("#CBD5E1"));
-        subtitle.setTextSize(12);
+        subtitle.setTextSize(11);
         titleBox.addView(subtitle);
 
         header.addView(titleBox, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button pdfBtn = new Button(this);
+        pdfBtn.setText("Import PDF");
+        pdfBtn.setAllCaps(false);
+        pdfBtn.setTextColor(Color.WHITE);
+        pdfBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        pdfBtn.setTextSize(12);
+        pdfBtn.setBackground(roundedBg(COLOR_SUCCESS, 10, 0));
+        pdfBtn.setPadding(dp(10), dp(8), dp(10), dp(8));
+        pdfBtn.setStateListAnimator(null);
+        pdfBtn.setOnClickListener(v -> pickPdf());
+        LinearLayout.LayoutParams pdfLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        pdfLp.setMargins(0, 0, dp(8), 0);
+        header.addView(pdfBtn, pdfLp);
 
         Button addBtn = new Button(this);
         addBtn.setText("+ Add");
         addBtn.setAllCaps(false);
         addBtn.setTextColor(Color.WHITE);
         addBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        addBtn.setTextSize(13);
+        addBtn.setTextSize(12);
         addBtn.setBackground(roundedBg(COLOR_ACCENT, 10, 0));
-        addBtn.setPadding(dp(14), dp(8), dp(14), dp(8));
+        addBtn.setPadding(dp(12), dp(8), dp(12), dp(8));
         addBtn.setStateListAnimator(null);
         addBtn.setOnClickListener(v -> showAddDialog());
         header.addView(addBtn);
@@ -224,7 +251,7 @@ public class TimetableActivity extends Activity {
             empty.addView(t1);
 
             TextView t2 = new TextView(this);
-            t2.setText("Tap '+ Add' at the top right to create a reminder with alert tone.");
+            t2.setText("Tap 'Import PDF' to auto-generate from a timetable PDF, or '+ Add' to enter manually.");
             t2.setTextColor(COLOR_MUTED);
             t2.setTextSize(13);
             t2.setGravity(Gravity.CENTER);
@@ -253,17 +280,14 @@ public class TimetableActivity extends Activity {
         cardLp.setMargins(0, 0, 0, dp(10));
         card.setLayoutParams(cardLp);
 
-        // Left accent stripe
         View stripe = new View(this);
         stripe.setBackground(roundedBg(stripeColor, 12, 0));
         card.addView(stripe, new LinearLayout.LayoutParams(dp(6), LinearLayout.LayoutParams.MATCH_PARENT));
 
-        // Main card content
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(dp(14), dp(12), dp(10), dp(12));
 
-        // Top row: Day + Time + Badge
         LinearLayout topRow = new LinearLayout(this);
         topRow.setOrientation(LinearLayout.HORIZONTAL);
         topRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -286,7 +310,6 @@ public class TimetableActivity extends Activity {
 
         body.addView(topRow);
 
-        // Subject
         TextView subjTv = new TextView(this);
         subjTv.setText(subject);
         subjTv.setTextColor(COLOR_TEXT);
@@ -295,7 +318,6 @@ public class TimetableActivity extends Activity {
         subjTv.setPadding(0, dp(6), 0, dp(2));
         body.addView(subjTv);
 
-        // Room & Reminder
         String details = (room != null && !room.isEmpty() ? "Room/Lab: " + room + "   •   " : "")
             + "Alert: " + (remind > 0 ? remind + " min before" : "At start time");
         TextView detTv = new TextView(this);
@@ -306,7 +328,6 @@ public class TimetableActivity extends Activity {
 
         card.addView(body, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        // Delete button
         Button delBtn = new Button(this);
         delBtn.setText("Delete");
         delBtn.setAllCaps(false);
@@ -315,11 +336,9 @@ public class TimetableActivity extends Activity {
         delBtn.setBackgroundColor(Color.TRANSPARENT);
         delBtn.setPadding(dp(8), dp(8), dp(12), dp(8));
         delBtn.setOnClickListener(v -> confirmDelete(id, subject));
-
-        LinearLayout.LayoutParams delLp = new LinearLayout.LayoutParams(
+        card.addView(delBtn, new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT
-        );
-        card.addView(delBtn, delLp);
+        ));
 
         return card;
     }
@@ -343,6 +362,202 @@ public class TimetableActivity extends Activity {
                 requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 14);
             }
         }
+    }
+
+    void pickPdf() {
+        ensureNotificationPermission();
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.setType("application/pdf");
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        startActivityForResult(i, REQ_PICK_PDF);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_PICK_PDF && resultCode == RESULT_OK && data != null) {
+            importTimetableFromPdf(data.getData());
+        }
+    }
+
+    void importTimetableFromPdf(Uri uri) {
+        try (InputStream is = getContentResolver().openInputStream(uri)) {
+            if (is == null) return;
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int len;
+            while ((len = is.read(buf)) != -1) bos.write(buf, 0, len);
+            byte[] pdfBytes = bos.toByteArray();
+
+            String extracted = extractTextFromPdfBytes(pdfBytes);
+            int added = parseAndSaveTimetable(extracted);
+
+            loadTimetable();
+            if (added > 0) {
+                new AlertDialog.Builder(this)
+                    .setTitle("Timetable Generated")
+                    .setMessage("Successfully imported " + added + " lecture/practical entries from PDF and scheduled reminders (10 min before each).")
+                    .setPositiveButton("OK", null)
+                    .show();
+            } else {
+                new AlertDialog.Builder(this)
+                    .setTitle("No Entries Detected")
+                    .setMessage("Could not find timetable lines in this PDF.\n\nMake sure the PDF contains selectable text (not a scanned photo) with day and time, e.g.:\nMonday 09:00 Java Lecture Room 204\nTuesday 11:00 MAD Lab Practical Lab 2")
+                    .setPositiveButton("OK", null)
+                    .show();
+            }
+        } catch (Exception e) {
+            Toast.makeText(this, "PDF import failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    // Lightweight pure-Java PDF text extractor (supports uncompressed & FlateDecode streams)
+    String extractTextFromPdfBytes(byte[] pdfBytes) {
+        String raw = new String(pdfBytes, StandardCharsets.ISO_8859_1);
+        StringBuilder out = new StringBuilder();
+
+        // 1. Decompress FlateDecode streams and extract (...) text tokens
+        int pos = 0;
+        while ((pos = raw.indexOf("stream", pos)) != -1) {
+            int start = pos + 6;
+            if (start < raw.length() && raw.charAt(start) == '\r') start++;
+            if (start < raw.length() && raw.charAt(start) == '\n') start++;
+            int end = raw.indexOf("endstream", start);
+            if (end == -1) break;
+
+            byte[] chunk = new byte[end - start];
+            System.arraycopy(pdfBytes, start, chunk, 0, chunk.length);
+            String streamText = tryInflate(chunk);
+            if (streamText == null) {
+                streamText = new String(chunk, StandardCharsets.ISO_8859_1);
+            }
+            extractTextTokens(streamText, out);
+            pos = end + 9;
+        }
+
+        // Fallback if no streams matched
+        if (out.length() == 0) {
+            extractTextTokens(raw, out);
+        }
+        return out.toString();
+    }
+
+    String tryInflate(byte[] data) {
+        try {
+            Inflater inflater = new Inflater();
+            inflater.setInput(data);
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buffer = new byte[2048];
+            int guard = 0;
+            while (!inflater.finished() && guard++ < 500) {
+                int count = inflater.inflate(buffer);
+                if (count == 0) break;
+                bos.write(buffer, 0, count);
+            }
+            inflater.end();
+            if (bos.size() > 0) return bos.toString("ISO-8859-1");
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    void extractTextTokens(String content, StringBuilder out) {
+        Matcher m = Pattern.compile("\\(([^()\\\\]*(?:\\\\.[^()\\\\]*)*)\\)\\s*(Tj|'|\")|\\[(.*?)\\]\\s*TJ", Pattern.DOTALL).matcher(content);
+        while (m.find()) {
+            if (m.group(1) != null) {
+                out.append(unescapePdf(m.group(1))).append(" ");
+                if (!"Tj".equals(m.group(2))) out.append("\n");
+            } else if (m.group(3) != null) {
+                Matcher inner = Pattern.compile("\\(([^()\\\\]*(?:\\\\.[^()\\\\]*)*)\\)").matcher(m.group(3));
+                while (inner.find()) {
+                    out.append(unescapePdf(inner.group(1)));
+                }
+                out.append("\n");
+            }
+        }
+    }
+
+    String unescapePdf(String s) {
+        return s.replace("\\(", "(")
+                .replace("\\)", ")")
+                .replace("\\\\", "\\")
+                .replace("\\n", "\n")
+                .replace("\\r", " ")
+                .replace("\\t", " ");
+    }
+
+    int parseAndSaveTimetable(String text) {
+        String[] lines = text.split("\\r?\\n");
+        Pattern timePattern = Pattern.compile("\\b(\\d{1,2})[:.](\\d{2})\\s*(AM|PM|am|pm)?\\b");
+        Pattern roomPattern = Pattern.compile("\\b((?:Room|Lab|Hall|CR|R)[\\s\\-]*[A-Za-z0-9]+)\\b", Pattern.CASE_INSENSITIVE);
+
+        int currentDay = -1;
+        int added = 0;
+
+        for (String rawLine : lines) {
+            String line = rawLine.trim().replaceAll("\\s+", " ");
+            if (line.isEmpty()) continue;
+
+            int foundDay = detectDay(line);
+            if (foundDay != -1) currentDay = foundDay;
+
+            Matcher tm = timePattern.matcher(line);
+            if (tm.find() && currentDay != -1) {
+                int hour = Integer.parseInt(tm.group(1));
+                int minute = Integer.parseInt(tm.group(2));
+                String ampm = tm.group(3);
+                if (ampm != null) {
+                    if (ampm.equalsIgnoreCase("PM") && hour < 12) hour += 12;
+                    if (ampm.equalsIgnoreCase("AM") && hour == 12) hour = 0;
+                }
+                if (hour < 0 || hour > 23 || minute < 0 || minute > 59) continue;
+
+                String lower = line.toLowerCase(Locale.ROOT);
+                String type = (lower.contains("practical") || lower.contains("lab") || lower.contains("prac"))
+                    ? "Practical" : "Lecture";
+
+                String room = "";
+                Matcher rm = roomPattern.matcher(line);
+                if (rm.find()) room = rm.group(1).trim();
+
+                // Strip day, time, and room keywords to isolate the subject name
+                String subject = line
+                    .replaceAll("(?i)\\b(monday|tuesday|wednesday|thursday|friday|saturday|mon|tue|wed|thu|fri|sat)\\b", "")
+                    .replaceAll("\\b\\d{1,2}[:.]\\d{2}\\s*(?:AM|PM|am|pm)?\\b", "")
+                    .replaceAll("(?i)\\b(lecture|practical|prac)\\b", "")
+                    .replace(room, "")
+                    .replaceAll("[-–—|•:,]+", " ")
+                    .replaceAll("\\s+", " ")
+                    .trim();
+                if (subject.isEmpty()) subject = type;
+
+                int remindBefore = 10;
+                ContentValues cv = new ContentValues();
+                cv.put("day_of_week", currentDay);
+                cv.put("hour", hour);
+                cv.put("minute", minute);
+                cv.put("remind_before", remindBefore);
+                cv.put("subject", subject);
+                cv.put("type", type);
+                cv.put("room", room);
+                long id = db.getWritableDatabase().insert("timetable", null, cv);
+
+                String timeStr = String.format(Locale.US, "%02d:%02d", hour, minute);
+                TimetableAlarmReceiver.scheduleEntry(this, id, currentDay, hour, minute, remindBefore, subject, type, room, timeStr);
+                added++;
+            }
+        }
+        return added;
+    }
+
+    int detectDay(String line) {
+        String l = line.toLowerCase(Locale.ROOT);
+        if (l.contains("monday") || l.matches(".*\\bmon\\b.*")) return Calendar.MONDAY;
+        if (l.contains("tuesday") || l.matches(".*\\btue\\b.*")) return Calendar.TUESDAY;
+        if (l.contains("wednesday") || l.matches(".*\\bwed\\b.*")) return Calendar.WEDNESDAY;
+        if (l.contains("thursday") || l.matches(".*\\bthu\\b.*")) return Calendar.THURSDAY;
+        if (l.contains("friday") || l.matches(".*\\bfri\\b.*")) return Calendar.FRIDAY;
+        if (l.contains("saturday") || l.matches(".*\\bsat\\b.*")) return Calendar.SATURDAY;
+        return -1;
     }
 
     void showAddDialog() {
