@@ -40,10 +40,10 @@ public class MainActivity extends Activity {
     };
 
     // Theme Palette
-    static final int COLOR_PRIMARY = Color.parseColor("#1A365D");     // Deep Navy
-    static final int COLOR_ACCENT = Color.parseColor("#2B6CB0");      // Royal Blue
-    static final int COLOR_SUCCESS = Color.parseColor("#2F855A");     // Emerald Green
-    static final int COLOR_BG = Color.parseColor("#F4F6F9");          // Soft Gray Background
+    static final int COLOR_PRIMARY = Color.parseColor("#1A365D");
+    static final int COLOR_ACCENT = Color.parseColor("#2B6CB0");
+    static final int COLOR_SUCCESS = Color.parseColor("#2F855A");
+    static final int COLOR_BG = Color.parseColor("#F4F6F9");
     static final int COLOR_CARD = Color.WHITE;
     static final int COLOR_TEXT = Color.parseColor("#1A202C");
     static final int COLOR_MUTED = Color.parseColor("#64748B");
@@ -56,11 +56,6 @@ public class MainActivity extends Activity {
     Student current;
     boolean parentStage = false;
     String pendingExport = "";
-
-    // Navigation Drawer views
-    LinearLayout drawerPanel;
-    View drawerOverlay;
-    boolean drawerOpen = false;
 
     static class Student {
         long id; String roll, name, student, parent;
@@ -109,39 +104,24 @@ public class MainActivity extends Activity {
         root.setBackgroundColor(COLOR_BG);
         scrollView.addView(root);
 
-        // Header Banner with Hamburger Menu Button
+        // Header Banner
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.VERTICAL);
         header.setBackgroundColor(COLOR_PRIMARY);
-        header.setPadding(dp(14), dp(22), dp(20), dp(22));
-
-        LinearLayout topBar = new LinearLayout(this);
-        topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setGravity(Gravity.CENTER_VERTICAL);
-
-        Button menuBtn = new Button(this);
-        menuBtn.setText("☰");
-        menuBtn.setTextColor(Color.WHITE);
-        menuBtn.setTextSize(22);
-        menuBtn.setBackgroundColor(Color.TRANSPARENT);
-        menuBtn.setPadding(0, 0, dp(8), 0);
-        menuBtn.setOnClickListener(v -> toggleDrawer(true));
-        topBar.addView(menuBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        header.setPadding(dp(20), dp(28), dp(20), dp(24));
 
         TextView title = new TextView(this);
         title.setText("Smart Attendance Caller");
         title.setTextColor(Color.WHITE);
-        title.setTextSize(21);
+        title.setTextSize(22);
         title.setTypeface(Typeface.DEFAULT_BOLD);
-        topBar.addView(title);
-
-        header.addView(topBar);
+        header.addView(title);
 
         TextView subtitle = new TextView(this);
         subtitle.setText("Offline attendance • Parent follow-up • Reason tracking");
         subtitle.setTextColor(Color.parseColor("#CBD5E1"));
         subtitle.setTextSize(13);
-        subtitle.setPadding(dp(6), dp(4), 0, dp(10));
+        subtitle.setPadding(0, dp(4), 0, dp(10));
         header.addView(subtitle);
 
         TextView dateBadge = new TextView(this);
@@ -154,7 +134,6 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
         );
-        badgeParams.setMargins(dp(6), 0, 0, 0);
         header.addView(dateBadge, badgeParams);
         root.addView(header);
 
@@ -185,9 +164,9 @@ public class MainActivity extends Activity {
         addStyledButton(callCard, "Show Today's Absentees", Color.parseColor("#EDF2F7"), COLOR_TEXT, v -> showAbsentees());
         addStyledButton(callCard, "View All Students", Color.parseColor("#EDF2F7"), COLOR_TEXT, v -> showStudents());
 
-        // Card 2: Timetable & Reminders (opens dedicated screen)
+        // Card 2: Timetable & Reminders
         LinearLayout ttCard = createSectionCard(content, "TIMETABLE & ALERTS");
-        addStyledButton(ttCard, "Open Timetable & Reminders", COLOR_PRIMARY, Color.WHITE,
+        addStyledButton(ttCard, "Open Timetable & PDF Import", COLOR_PRIMARY, Color.WHITE,
             v -> startActivity(new Intent(this, TimetableActivity.class)));
 
         // Card 3: Data Import
@@ -221,107 +200,7 @@ public class MainActivity extends Activity {
 
         content.addView(infoCard);
 
-        // Wrap main screen + Navigation Drawer in FrameLayout
-        FrameLayout container = new FrameLayout(this);
-        container.addView(scrollView, new FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
-        ));
-
-        // Dim overlay behind drawer
-        drawerOverlay = new View(this);
-        drawerOverlay.setBackgroundColor(Color.parseColor("#88000000"));
-        drawerOverlay.setVisibility(View.GONE);
-        drawerOverlay.setOnClickListener(v -> toggleDrawer(false));
-        container.addView(drawerOverlay, new FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
-        ));
-
-        // Slide-out Navigation Drawer Panel
-        int drawerWidth = dp(265);
-        drawerPanel = new LinearLayout(this);
-        drawerPanel.setOrientation(LinearLayout.VERTICAL);
-        drawerPanel.setBackgroundColor(Color.WHITE);
-        drawerPanel.setTranslationX(-drawerWidth);
-        drawerPanel.setVisibility(View.GONE);
-
-        // Drawer Header
-        LinearLayout dHeader = new LinearLayout(this);
-        dHeader.setOrientation(LinearLayout.VERTICAL);
-        dHeader.setBackgroundColor(COLOR_PRIMARY);
-        dHeader.setPadding(dp(20), dp(36), dp(20), dp(20));
-
-        TextView dTitle = new TextView(this);
-        dTitle.setText("Smart Attendance");
-        dTitle.setTextColor(Color.WHITE);
-        dTitle.setTextSize(19);
-        dTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        dHeader.addView(dTitle);
-
-        TextView dSub = new TextView(this);
-        dSub.setText("Faculty Menu");
-        dSub.setTextColor(Color.parseColor("#CBD5E1"));
-        dSub.setTextSize(12);
-        dHeader.addView(dSub);
-        drawerPanel.addView(dHeader);
-
-        // Drawer Navigation Items
-        addDrawerItem("Home / Dashboard", () -> toggleDrawer(false));
-        addDrawerItem("Timetable & Reminders", () -> {
-            toggleDrawer(false);
-            startActivity(new Intent(this, TimetableActivity.class));
-        });
-        addDrawerItem("Start Calling Absentees", () -> { toggleDrawer(false); startQueue(); });
-        addDrawerItem("View All Students", () -> { toggleDrawer(false); showStudents(); });
-        addDrawerItem("Today's Absentees", () -> { toggleDrawer(false); showAbsentees(); });
-        addDrawerItem("Import Student List", () -> { toggleDrawer(false); pick(PICK_STUDENTS); });
-        addDrawerItem("Import Attendance", () -> { toggleDrawer(false); pick(PICK_ATTENDANCE); });
-        addDrawerItem("Export Today's Report", () -> { toggleDrawer(false); exportReport(); });
-
-        container.addView(drawerPanel, new FrameLayout.LayoutParams(
-            drawerWidth, FrameLayout.LayoutParams.MATCH_PARENT
-        ));
-
-        setContentView(container);
-    }
-
-    void addDrawerItem(String label, Runnable action) {
-        TextView tv = new TextView(this);
-        tv.setText(label);
-        tv.setTextColor(COLOR_TEXT);
-        tv.setTextSize(15);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setPadding(dp(20), dp(14), dp(16), dp(14));
-        tv.setOnClickListener(v -> action.run());
-        drawerPanel.addView(tv);
-
-        View line = new View(this);
-        line.setBackgroundColor(COLOR_BORDER);
-        drawerPanel.addView(line, new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(1)
-        ));
-    }
-
-    void toggleDrawer(boolean open) {
-        if (drawerPanel == null || drawerOverlay == null) return;
-        drawerOpen = open;
-        if (open) {
-            drawerOverlay.setVisibility(View.VISIBLE);
-            drawerPanel.setVisibility(View.VISIBLE);
-            drawerPanel.animate().translationX(0).setDuration(200).start();
-        } else {
-            drawerOverlay.setVisibility(View.GONE);
-            drawerPanel.animate().translationX(-drawerPanel.getWidth()).setDuration(180)
-                .withEndAction(() -> drawerPanel.setVisibility(View.GONE)).start();
-        }
-    }
-
-    @Override
-    public void onBackPressed() {
-        if (drawerOpen) {
-            toggleDrawer(false);
-        } else {
-            super.onBackPressed();
-        }
+        setContentView(scrollView);
     }
 
     TextView createStatCard(LinearLayout parent, String label, int accentColor, boolean rightMargin) {
