@@ -10,6 +10,7 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.pdf.PdfRenderer;
@@ -22,6 +23,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.*;
 import com.google.mlkit.vision.common.InputImage;
+import com.google.mlkit.vision.text.Text;
 import com.google.mlkit.vision.text.TextRecognition;
 import com.google.mlkit.vision.text.TextRecognizer;
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
@@ -29,6 +31,8 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Matcher;
@@ -61,6 +65,18 @@ public class TimetableActivity extends Activity {
     LinearLayout listContainer;
     LinearLayout tabsContainer;
     int selectedDayFilter = -1;
+
+    static class DayRow {
+        int dayOfWeek;
+        float centerY;
+        DayRow(int d, float y) { dayOfWeek = d; centerY = y; }
+    }
+
+    static class TimeCol {
+        int hour, minute;
+        float centerX;
+        TimeCol(int h, int m, float x) { hour = h; minute = m; centerX = x; }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -148,7 +164,7 @@ public class TimetableActivity extends Activity {
         addBtn.setBackground(roundedBg(COLOR_ACCENT, 10, 0));
         addBtn.setPadding(dp(12), dp(8), dp(12), dp(8));
         addBtn.setStateListAnimator(null);
-        addBtn.setOnClickListener(v -> showAddDialog());
+        addBtn.setOnClickListener(v -> showAddOrEditDialog(-1, Calendar.MONDAY, 9, 0, 10, "", "Lecture", ""));
         header.addView(addBtn);
 
         root.addView(header);
@@ -293,7 +309,9 @@ public class TimetableActivity extends Activity {
 
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(dp(14), dp(12), dp(10), dp(12));
+        body.setPadding(dp(14), dp(12), dp(8), dp(12));
+        // Allow tapping the card itself to edit
+        body.setOnClickListener(v -> showAddOrEditDialog(id, dow, hr, min, remind, subject, type, room));
 
         LinearLayout topRow = new LinearLayout(this);
         topRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -335,15 +353,34 @@ public class TimetableActivity extends Activity {
 
         card.addView(body, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
+        // Right-side Action Buttons (Edit & Delete)
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.VERTICAL);
+        actions.setGravity(Gravity.CENTER);
+        actions.setPadding(dp(4), dp(4), dp(8), dp(4));
+
+        Button editBtn = new Button(this);
+        editBtn.setText("Edit");
+        editBtn.setAllCaps(false);
+        editBtn.setTextSize(12);
+        editBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        editBtn.setTextColor(COLOR_ACCENT);
+        editBtn.setBackgroundColor(Color.TRANSPARENT);
+        editBtn.setPadding(dp(8), dp(4), dp(8), dp(4));
+        editBtn.setOnClickListener(v -> showAddOrEditDialog(id, dow, hr, min, remind, subject, type, room));
+        actions.addView(editBtn);
+
         Button delBtn = new Button(this);
         delBtn.setText("Delete");
         delBtn.setAllCaps(false);
         delBtn.setTextSize(12);
         delBtn.setTextColor(COLOR_DANGER);
         delBtn.setBackgroundColor(Color.TRANSPARENT);
-        delBtn.setPadding(dp(8), dp(8), dp(12), dp(8));
+        delBtn.setPadding(dp(8), dp(4), dp(8), dp(4));
         delBtn.setOnClickListener(v -> confirmDelete(id, subject));
-        card.addView(delBtn, new LinearLayout.LayoutParams(
+        actions.addView(delBtn);
+
+        card.addView(actions, new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT
         ));
 
@@ -438,46 +475,203 @@ public class TimetableActivity extends Activity {
 
     void runOcrOnBitmaps(List<Bitmap> bitmaps) {
         if (bitmaps.isEmpty()) return;
-        Toast.makeText(this, "Reading timetable with OCR...", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "Reading timetable grid with OCR...", Toast.LENGTH_SHORT).show();
 
         TextRecognizer recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
-        StringBuilder combinedText = new StringBuilder();
         final int[] remaining = {bitmaps.size()};
+        final int[] totalAdded = {0};
+        final StringBuilder debugText = new StringBuilder();
 
         for (Bitmap bmp : bitmaps) {
             InputImage image = InputImage.fromBitmap(bmp, 0);
             recognizer.process(image)
                 .addOnSuccessListener(visionText -> {
-                    combinedText.append(visionText.getText()).append("\n");
-                    checkOcrDone(combinedText.toString(), remaining);
+                    debugText.append(visionText.getText()).append("\n");
+                    int added = parseGridFromVisionText(visionText);
+                    if (added == 0) {
+                        added = parseAndSaveTimetable(visionText.getText());
+                    }
+                    totalAdded[0] += added;
+                    finishGridOcr(totalAdded[0], debugText.toString(), remaining);
                 })
-                .addOnFailureListener(e -> checkOcrDone(combinedText.toString(), remaining));
+                .addOnFailureListener(e -> finishGridOcr(totalAdded[0], debugText.toString(), remaining));
         }
     }
 
-    void checkOcrDone(String fullText, int[] remaining) {
+    void finishGridOcr(int totalAdded, String fullText, int[] remaining) {
         remaining[0]--;
         if (remaining[0] > 0) return;
 
-        int added = parseAndSaveTimetable(fullText);
         loadTimetable();
-
-        if (added > 0) {
+        if (totalAdded > 0) {
             new AlertDialog.Builder(this)
                 .setTitle("Timetable Generated")
-                .setMessage("Extracted " + added + " entries using OCR and scheduled reminders (10 min before each).")
+                .setMessage("Extracted " + totalAdded + " lecture/practical slots from the grid and scheduled reminders (10 min before each).\n\nTap 'Edit' on any card to adjust details.")
                 .setPositiveButton("OK", null)
                 .show();
         } else {
             new AlertDialog.Builder(this)
                 .setTitle("No Entries Detected")
-                .setMessage("OCR could not match day + time rows.\n\nPreview of text read:\n" +
+                .setMessage("Could not match the grid rows/columns.\n\nPreview of text read:\n" +
                     (fullText.length() > 300 ? fullText.substring(0, 300) + "..." : fullText))
                 .setPositiveButton("OK", null)
                 .show();
         }
     }
 
+    int parseGridFromVisionText(Text visionText) {
+        ArrayList<DayRow> dayRows = new ArrayList<>();
+        ArrayList<TimeCol> timeCols = new ArrayList<>();
+        ArrayList<Text.TextBlock> blocks = new ArrayList<>(visionText.getTextBlocks());
+
+        Pattern timePat = Pattern.compile("\\b(\\d{1,2})[:.](\\d{2})\\s*(AM|PM|am|pm)?");
+
+        // Pass 1: Locate Day row headers and Time column headers by coordinates
+        for (Text.TextBlock block : blocks) {
+            for (Text.Line line : block.getLines()) {
+                Rect box = line.getBoundingBox();
+                if (box == null) continue;
+                String txt = line.getText().trim();
+
+                int day = detectDayExact(txt);
+                if (day != -1) {
+                    dayRows.add(new DayRow(day, box.exactCenterY()));
+                }
+
+                Matcher m = timePat.matcher(txt);
+                if (m.find() && (txt.toLowerCase(Locale.ROOT).contains("to") || txt.contains("-") || txt.length() <= 14)) {
+                    int hr = Integer.parseInt(m.group(1));
+                    int min = Integer.parseInt(m.group(2));
+                    String ampm = m.group(3);
+                    if (ampm != null) {
+                        if (ampm.equalsIgnoreCase("PM") && hr < 12) hr += 12;
+                        if (ampm.equalsIgnoreCase("AM") && hr == 12) hr = 0;
+                    } else if (hr >= 1 && hr <= 6) {
+                        hr += 12;
+                    }
+                    if (hr >= 7 && hr <= 20 && min >= 0 && min <= 59) {
+                        timeCols.add(new TimeCol(hr, min, box.exactCenterX()));
+                    }
+                }
+            }
+        }
+
+        if (dayRows.isEmpty() || timeCols.isEmpty()) return 0;
+
+        // Pass 2: Vertical bounds of the timetable grid
+        float minY = Float.MAX_VALUE, maxY = Float.MIN_VALUE;
+        for (DayRow dr : dayRows) {
+            if (dr.centerY < minY) minY = dr.centerY;
+            if (dr.centerY > maxY) maxY = dr.centerY;
+        }
+        float rowTolerance = (dayRows.size() > 1) ? ((maxY - minY) / dayRows.size()) * 0.7f : 80f;
+
+        // Pass 3: Group cell blocks by (nearest DayRow, nearest TimeCol)
+        LinkedHashMap<String, StringBuilder> cellMap = new LinkedHashMap<>();
+        HashMap<String, int[]> cellMeta = new HashMap<>();
+        Pattern roomPat = Pattern.compile("\\b(B\\d{3}|[A-Z]\\d{3}|Room\\s*\\w+|Lab\\s*\\w+)\\b", Pattern.CASE_INSENSITIVE);
+
+        for (Text.TextBlock block : blocks) {
+            Rect box = block.getBoundingBox();
+            if (box == null) continue;
+            float cy = box.exactCenterY();
+            float cx = box.exactCenterX();
+
+            if (cy < minY - rowTolerance || cy > maxY + rowTolerance) continue;
+
+            String text = block.getText().replace("\n", " ").replaceAll("\\s+", " ").trim();
+            if (text.isEmpty()) continue;
+            String upper = text.toUpperCase(Locale.ROOT);
+            if (upper.equals("BREAK") || upper.equals("DAY") || detectDayExact(text) != -1) continue;
+            if (timePat.matcher(text).find() && text.length() <= 18) continue;
+
+            DayRow bestDay = findNearestDay(dayRows, cy);
+            TimeCol bestCol = findNearestTime(timeCols, cx);
+            if (bestDay == null || bestCol == null) continue;
+
+            String key = bestDay.dayOfWeek + "_" + bestCol.hour + "_" + bestCol.minute;
+            if (!cellMap.containsKey(key)) {
+                cellMap.put(key, new StringBuilder(text));
+                cellMeta.put(key, new int[]{bestDay.dayOfWeek, bestCol.hour, bestCol.minute});
+            } else {
+                cellMap.get(key).append(" ").append(text);
+            }
+        }
+
+        // Pass 4: Save each combined grid cell into SQLite & schedule alarms
+        int added = 0;
+        for (String key : cellMap.keySet()) {
+            String cellText = cellMap.get(key).toString().trim();
+            if (cellText.isEmpty() || cellText.equalsIgnoreCase("BREAK")) continue;
+
+            int[] meta = cellMeta.get(key);
+            int dow = meta[0], hr = meta[1], min = meta[2];
+
+            String lower = cellText.toLowerCase(Locale.ROOT);
+            String type = (lower.contains("lab") || lower.contains("practical") || lower.contains("batch") || lower.contains("internship"))
+                ? "Practical" : "Lecture";
+
+            String room = "";
+            Matcher rm = roomPat.matcher(cellText);
+            if (rm.find()) room = rm.group(1).trim();
+
+            String subject = cellText
+                .replace("(" + room + ")", "")
+                .replace(room, "")
+                .replaceAll("\\s+", " ")
+                .trim();
+            if (subject.isEmpty()) subject = type;
+
+            int remindBefore = 10;
+            ContentValues cv = new ContentValues();
+            cv.put("day_of_week", dow);
+            cv.put("hour", hr);
+            cv.put("minute", min);
+            cv.put("remind_before", remindBefore);
+            cv.put("subject", subject);
+            cv.put("type", type);
+            cv.put("room", room);
+            long id = db.getWritableDatabase().insert("timetable", null, cv);
+
+            String timeStr = String.format(Locale.US, "%02d:%02d", hr, min);
+            TimetableAlarmReceiver.scheduleEntry(this, id, dow, hr, min, remindBefore, subject, type, room, timeStr);
+            added++;
+        }
+        return added;
+    }
+
+    int detectDayExact(String s) {
+        String u = s.toUpperCase(Locale.ROOT).trim();
+        if (u.equals("MON") || u.equals("MONDAY")) return Calendar.MONDAY;
+        if (u.equals("TUE") || u.equals("TUESDAY")) return Calendar.TUESDAY;
+        if (u.equals("WED") || u.equals("WEDNESDAY")) return Calendar.WEDNESDAY;
+        if (u.equals("THU") || u.equals("THURSDAY")) return Calendar.THURSDAY;
+        if (u.equals("FRI") || u.equals("FRIDAY")) return Calendar.FRIDAY;
+        if (u.equals("SAT") || u.equals("SATURDAY")) return Calendar.SATURDAY;
+        return -1;
+    }
+
+    DayRow findNearestDay(ArrayList<DayRow> rows, float y) {
+        DayRow best = null;
+        float minDist = Float.MAX_VALUE;
+        for (DayRow r : rows) {
+            float d = Math.abs(r.centerY - y);
+            if (d < minDist) { minDist = d; best = r; }
+        }
+        return best;
+    }
+
+    TimeCol findNearestTime(ArrayList<TimeCol> cols, float x) {
+        TimeCol best = null;
+        float minDist = Float.MAX_VALUE;
+        for (TimeCol c : cols) {
+            float d = Math.abs(c.centerX - x);
+            if (d < minDist) { minDist = d; best = c; }
+        }
+        return best;
+    }
+
+    // Fallback line-by-line parser
     int parseAndSaveTimetable(String text) {
         String[] lines = text.split("\\r?\\n");
         Pattern timePattern = Pattern.compile("\\b(\\d{1,2})[:.](\\d{2})\\s*(AM|PM|am|pm)?\\b");
@@ -501,6 +695,8 @@ public class TimetableActivity extends Activity {
                 if (ampm != null) {
                     if (ampm.equalsIgnoreCase("PM") && hour < 12) hour += 12;
                     if (ampm.equalsIgnoreCase("AM") && hour == 12) hour = 0;
+                } else if (hour >= 1 && hour <= 6) {
+                    hour += 12;
                 }
                 if (hour < 0 || hour > 23 || minute < 0 || minute > 59) continue;
 
@@ -552,8 +748,11 @@ public class TimetableActivity extends Activity {
         return -1;
     }
 
-    void showAddDialog() {
+    // Unified Add / Edit Dialog (pass editId == -1 for Add, or row id for Edit)
+    void showAddOrEditDialog(long editId, int initDow, int initHr, int initMin,
+                             int initRemind, String initSubj, String initType, String initRoom) {
         ensureNotificationPermission();
+        boolean isEdit = (editId != -1);
 
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
@@ -561,23 +760,31 @@ public class TimetableActivity extends Activity {
 
         Spinner daySpinner = new Spinner(this);
         daySpinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, DAYS));
+        int dayIdx = 0;
+        for (int i = 0; i < DAY_CONSTANTS.length; i++) {
+            if (DAY_CONSTANTS[i] == initDow) { dayIdx = i; break; }
+        }
+        daySpinner.setSelection(dayIdx);
         layout.addView(daySpinner);
 
         Spinner typeSpinner = new Spinner(this);
         typeSpinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, SLOT_TYPES));
+        typeSpinner.setSelection("Practical".equalsIgnoreCase(initType) ? 1 : 0);
         layout.addView(typeSpinner);
 
         EditText subjInput = new EditText(this);
         subjInput.setHint("Subject (e.g., Java, MAD Lab)");
+        subjInput.setText(initSubj != null ? initSubj : "");
         layout.addView(subjInput);
 
         EditText roomInput = new EditText(this);
         roomInput.setHint("Room / Lab (optional)");
+        roomInput.setText(initRoom != null ? initRoom : "");
         layout.addView(roomInput);
 
-        final int[] pickedTime = {9, 0};
+        final int[] pickedTime = {initHr, initMin};
         Button timeBtn = new Button(this);
-        timeBtn.setText("Start Time: 09:00");
+        timeBtn.setText(String.format(Locale.US, "Start Time: %02d:%02d", pickedTime[0], pickedTime[1]));
         timeBtn.setAllCaps(false);
         timeBtn.setOnClickListener(v -> new TimePickerDialog(
             this,
@@ -593,13 +800,17 @@ public class TimetableActivity extends Activity {
         String[] remindLabels = {"At start time", "5 min before", "10 min before", "15 min before", "30 min before"};
         Spinner remindSpinner = new Spinner(this);
         remindSpinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, remindLabels));
-        remindSpinner.setSelection(2);
+        int remindIdx = 2; // default 10 min
+        for (int i = 0; i < REMIND_OPTIONS.length; i++) {
+            if (REMIND_OPTIONS[i] == initRemind) { remindIdx = i; break; }
+        }
+        remindSpinner.setSelection(remindIdx);
         layout.addView(remindSpinner);
 
         new AlertDialog.Builder(this)
-            .setTitle("Add Lecture / Practical")
+            .setTitle(isEdit ? "Edit Lecture / Practical" : "Add Lecture / Practical")
             .setView(layout)
-            .setPositiveButton("Save & Set Alert", (d, w) -> {
+            .setPositiveButton(isEdit ? "Update & Reset Alert" : "Save & Set Alert", (d, w) -> {
                 String subj = subjInput.getText().toString().trim();
                 if (subj.isEmpty()) {
                     Toast.makeText(this, "Please enter a subject name.", Toast.LENGTH_SHORT).show();
@@ -619,11 +830,21 @@ public class TimetableActivity extends Activity {
                 cv.put("subject", subj);
                 cv.put("type", type);
                 cv.put("room", room);
-                long id = db.getWritableDatabase().insert("timetable", null, cv);
+
+                long targetId;
+                if (isEdit) {
+                    TimetableAlarmReceiver.cancelEntry(this, editId);
+                    db.getWritableDatabase().update("timetable", cv, "id=?", new String[]{String.valueOf(editId)});
+                    targetId = editId;
+                } else {
+                    targetId = db.getWritableDatabase().insert("timetable", null, cv);
+                }
 
                 String timeStr = String.format(Locale.US, "%02d:%02d", pickedTime[0], pickedTime[1]);
-                TimetableAlarmReceiver.scheduleEntry(this, id, dow, pickedTime[0], pickedTime[1], rb, subj, type, room, timeStr);
-                Toast.makeText(this, "Reminder set for " + subj + " (" + timeStr + ")", Toast.LENGTH_SHORT).show();
+                TimetableAlarmReceiver.scheduleEntry(this, targetId, dow, pickedTime[0], pickedTime[1], rb, subj, type, room, timeStr);
+                Toast.makeText(this,
+                    (isEdit ? "Updated " : "Reminder set for ") + subj + " (" + timeStr + ")",
+                    Toast.LENGTH_SHORT).show();
                 loadTimetable();
             })
             .setNegativeButton("Cancel", null)
