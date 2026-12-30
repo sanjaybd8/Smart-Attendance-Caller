@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ContentValues;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
@@ -48,14 +49,6 @@ public class MainActivity extends Activity {
     static final int COLOR_MUTED = Color.parseColor("#64748B");
     static final int COLOR_BORDER = Color.parseColor("#E2E8F0");
 
-    static final String[] DAYS = {"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
-    static final int[] DAY_CONSTANTS = {
-        Calendar.MONDAY, Calendar.TUESDAY, Calendar.WEDNESDAY,
-        Calendar.THURSDAY, Calendar.FRIDAY, Calendar.SATURDAY
-    };
-    static final String[] SLOT_TYPES = {"Lecture", "Practical"};
-    static final int[] REMIND_OPTIONS = {0, 5, 10, 15, 30};
-
     DB db;
     TextView statStudents, statAbsentees, statCalled;
     ArrayList<Student> queue = new ArrayList<>();
@@ -63,6 +56,11 @@ public class MainActivity extends Activity {
     Student current;
     boolean parentStage = false;
     String pendingExport = "";
+
+    // Navigation Drawer views
+    LinearLayout drawerPanel;
+    View drawerOverlay;
+    boolean drawerOpen = false;
 
     static class Student {
         long id; String roll, name, student, parent;
@@ -111,24 +109,39 @@ public class MainActivity extends Activity {
         root.setBackgroundColor(COLOR_BG);
         scrollView.addView(root);
 
-        // Header Banner
+        // Header Banner with Hamburger Menu Button
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.VERTICAL);
         header.setBackgroundColor(COLOR_PRIMARY);
-        header.setPadding(dp(20), dp(28), dp(20), dp(24));
+        header.setPadding(dp(14), dp(22), dp(20), dp(22));
+
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+
+        Button menuBtn = new Button(this);
+        menuBtn.setText("☰");
+        menuBtn.setTextColor(Color.WHITE);
+        menuBtn.setTextSize(22);
+        menuBtn.setBackgroundColor(Color.TRANSPARENT);
+        menuBtn.setPadding(0, 0, dp(8), 0);
+        menuBtn.setOnClickListener(v -> toggleDrawer(true));
+        topBar.addView(menuBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
 
         TextView title = new TextView(this);
         title.setText("Smart Attendance Caller");
         title.setTextColor(Color.WHITE);
-        title.setTextSize(22);
+        title.setTextSize(21);
         title.setTypeface(Typeface.DEFAULT_BOLD);
-        header.addView(title);
+        topBar.addView(title);
+
+        header.addView(topBar);
 
         TextView subtitle = new TextView(this);
         subtitle.setText("Offline attendance • Parent follow-up • Reason tracking");
         subtitle.setTextColor(Color.parseColor("#CBD5E1"));
         subtitle.setTextSize(13);
-        subtitle.setPadding(0, dp(4), 0, dp(10));
+        subtitle.setPadding(dp(6), dp(4), 0, dp(10));
         header.addView(subtitle);
 
         TextView dateBadge = new TextView(this);
@@ -141,6 +154,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
         );
+        badgeParams.setMargins(dp(6), 0, 0, 0);
         header.addView(dateBadge, badgeParams);
         root.addView(header);
 
@@ -171,19 +185,19 @@ public class MainActivity extends Activity {
         addStyledButton(callCard, "Show Today's Absentees", Color.parseColor("#EDF2F7"), COLOR_TEXT, v -> showAbsentees());
         addStyledButton(callCard, "View All Students", Color.parseColor("#EDF2F7"), COLOR_TEXT, v -> showStudents());
 
-        // Card 2: Data Import
+        // Card 2: Timetable & Reminders (opens dedicated screen)
+        LinearLayout ttCard = createSectionCard(content, "TIMETABLE & ALERTS");
+        addStyledButton(ttCard, "Open Timetable & Reminders", COLOR_PRIMARY, Color.WHITE,
+            v -> startActivity(new Intent(this, TimetableActivity.class)));
+
+        // Card 3: Data Import
         LinearLayout importCard = createSectionCard(content, "DATA IMPORT (CSV)");
         addStyledButton(importCard, "Import Student List", Color.parseColor("#EDF2F7"), COLOR_TEXT, v -> pick(PICK_STUDENTS));
         addStyledButton(importCard, "Import Today's Attendance", Color.parseColor("#EDF2F7"), COLOR_TEXT, v -> pick(PICK_ATTENDANCE));
 
-        // Card 3: Reports
+        // Card 4: Reports
         LinearLayout reportCard = createSectionCard(content, "REPORTS & EXPORT");
         addStyledButton(reportCard, "Export Today's Report (CSV)", COLOR_SUCCESS, Color.WHITE, v -> exportReport());
-
-        // Card 4: Timetable & Reminders
-        LinearLayout ttCard = createSectionCard(content, "TIMETABLE & ALERTS");
-        addStyledButton(ttCard, "Add Lecture / Practical", COLOR_PRIMARY, Color.WHITE, v -> showAddTimetableDialog());
-        addStyledButton(ttCard, "View / Manage Timetable", Color.parseColor("#EDF2F7"), COLOR_TEXT, v -> showTimetableList());
 
         // Footer Format Reference Card
         LinearLayout infoCard = new LinearLayout(this);
@@ -207,7 +221,107 @@ public class MainActivity extends Activity {
 
         content.addView(infoCard);
 
-        setContentView(scrollView);
+        // Wrap main screen + Navigation Drawer in FrameLayout
+        FrameLayout container = new FrameLayout(this);
+        container.addView(scrollView, new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+        ));
+
+        // Dim overlay behind drawer
+        drawerOverlay = new View(this);
+        drawerOverlay.setBackgroundColor(Color.parseColor("#88000000"));
+        drawerOverlay.setVisibility(View.GONE);
+        drawerOverlay.setOnClickListener(v -> toggleDrawer(false));
+        container.addView(drawerOverlay, new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+        ));
+
+        // Slide-out Navigation Drawer Panel
+        int drawerWidth = dp(265);
+        drawerPanel = new LinearLayout(this);
+        drawerPanel.setOrientation(LinearLayout.VERTICAL);
+        drawerPanel.setBackgroundColor(Color.WHITE);
+        drawerPanel.setTranslationX(-drawerWidth);
+        drawerPanel.setVisibility(View.GONE);
+
+        // Drawer Header
+        LinearLayout dHeader = new LinearLayout(this);
+        dHeader.setOrientation(LinearLayout.VERTICAL);
+        dHeader.setBackgroundColor(COLOR_PRIMARY);
+        dHeader.setPadding(dp(20), dp(36), dp(20), dp(20));
+
+        TextView dTitle = new TextView(this);
+        dTitle.setText("Smart Attendance");
+        dTitle.setTextColor(Color.WHITE);
+        dTitle.setTextSize(19);
+        dTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        dHeader.addView(dTitle);
+
+        TextView dSub = new TextView(this);
+        dSub.setText("Faculty Menu");
+        dSub.setTextColor(Color.parseColor("#CBD5E1"));
+        dSub.setTextSize(12);
+        dHeader.addView(dSub);
+        drawerPanel.addView(dHeader);
+
+        // Drawer Navigation Items
+        addDrawerItem("Home / Dashboard", () -> toggleDrawer(false));
+        addDrawerItem("Timetable & Reminders", () -> {
+            toggleDrawer(false);
+            startActivity(new Intent(this, TimetableActivity.class));
+        });
+        addDrawerItem("Start Calling Absentees", () -> { toggleDrawer(false); startQueue(); });
+        addDrawerItem("View All Students", () -> { toggleDrawer(false); showStudents(); });
+        addDrawerItem("Today's Absentees", () -> { toggleDrawer(false); showAbsentees(); });
+        addDrawerItem("Import Student List", () -> { toggleDrawer(false); pick(PICK_STUDENTS); });
+        addDrawerItem("Import Attendance", () -> { toggleDrawer(false); pick(PICK_ATTENDANCE); });
+        addDrawerItem("Export Today's Report", () -> { toggleDrawer(false); exportReport(); });
+
+        container.addView(drawerPanel, new FrameLayout.LayoutParams(
+            drawerWidth, FrameLayout.LayoutParams.MATCH_PARENT
+        ));
+
+        setContentView(container);
+    }
+
+    void addDrawerItem(String label, Runnable action) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextColor(COLOR_TEXT);
+        tv.setTextSize(15);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setPadding(dp(20), dp(14), dp(16), dp(14));
+        tv.setOnClickListener(v -> action.run());
+        drawerPanel.addView(tv);
+
+        View line = new View(this);
+        line.setBackgroundColor(COLOR_BORDER);
+        drawerPanel.addView(line, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(1)
+        ));
+    }
+
+    void toggleDrawer(boolean open) {
+        if (drawerPanel == null || drawerOverlay == null) return;
+        drawerOpen = open;
+        if (open) {
+            drawerOverlay.setVisibility(View.VISIBLE);
+            drawerPanel.setVisibility(View.VISIBLE);
+            drawerPanel.animate().translationX(0).setDuration(200).start();
+        } else {
+            drawerOverlay.setVisibility(View.GONE);
+            drawerPanel.animate().translationX(-drawerPanel.getWidth()).setDuration(180)
+                .withEndAction(() -> drawerPanel.setVisibility(View.GONE)).start();
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (drawerOpen) {
+            toggleDrawer(false);
+        } else {
+            super.onBackPressed();
+        }
     }
 
     TextView createStatCard(LinearLayout parent, String label, int accentColor, boolean rightMargin) {
@@ -608,127 +722,8 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this).setMessage(s).setPositiveButton("OK", null).show();
     }
 
-    void ensureNotificationPermission() {
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
-            if (checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 14);
-            }
-        }
-    }
-
-    void showAddTimetableDialog() {
-        ensureNotificationPermission();
-
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setPadding(dp(20), dp(14), dp(20), dp(8));
-
-        Spinner daySpinner = new Spinner(this);
-        daySpinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, DAYS));
-        layout.addView(daySpinner);
-
-        Spinner typeSpinner = new Spinner(this);
-        typeSpinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, SLOT_TYPES));
-        layout.addView(typeSpinner);
-
-        EditText subjInput = new EditText(this);
-        subjInput.setHint("Subject (e.g., Java, MAD Lab)");
-        layout.addView(subjInput);
-
-        EditText roomInput = new EditText(this);
-        roomInput.setHint("Room / Lab (optional)");
-        layout.addView(roomInput);
-
-        final int[] pickedTime = {9, 0};
-        Button timeBtn = new Button(this);
-        timeBtn.setText("Start Time: 09:00");
-        timeBtn.setAllCaps(false);
-        timeBtn.setOnClickListener(v -> new android.app.TimePickerDialog(
-            this,
-            (tp, h, m) -> {
-                pickedTime[0] = h;
-                pickedTime[1] = m;
-                timeBtn.setText(String.format(Locale.US, "Start Time: %02d:%02d", h, m));
-            },
-            pickedTime[0], pickedTime[1], false
-        ).show());
-        layout.addView(timeBtn);
-
-        String[] remindLabels = {"At start time", "5 min before", "10 min before", "15 min before", "30 min before"};
-        Spinner remindSpinner = new Spinner(this);
-        remindSpinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, remindLabels));
-        remindSpinner.setSelection(2); // Default: 10 min before
-        layout.addView(remindSpinner);
-
-        new AlertDialog.Builder(this)
-            .setTitle("Add Lecture / Practical")
-            .setView(layout)
-            .setPositiveButton("Save & Set Alert", (d, w) -> {
-                String subj = subjInput.getText().toString().trim();
-                if (subj.isEmpty()) { msg("Please enter a subject name."); return; }
-                String room = roomInput.getText().toString().trim();
-                int dayPos = daySpinner.getSelectedItemPosition();
-                int dow = DAY_CONSTANTS[dayPos];
-                String type = SLOT_TYPES[typeSpinner.getSelectedItemPosition()];
-                int rb = REMIND_OPTIONS[remindSpinner.getSelectedItemPosition()];
-
-                ContentValues cv = new ContentValues();
-                cv.put("day_of_week", dow);
-                cv.put("hour", pickedTime[0]);
-                cv.put("minute", pickedTime[1]);
-                cv.put("remind_before", rb);
-                cv.put("subject", subj);
-                cv.put("type", type);
-                cv.put("room", room);
-                long id = db.getWritableDatabase().insert("timetable", null, cv);
-
-                String timeStr = String.format(Locale.US, "%02d:%02d", pickedTime[0], pickedTime[1]);
-                TimetableAlarmReceiver.scheduleEntry(this, id, dow, pickedTime[0], pickedTime[1], rb, subj, type, room, timeStr);
-                msg("Reminder set for " + DAYS[dayPos] + " • " + type + ": " + subj + " at " + timeStr);
-            })
-            .setNegativeButton("Cancel", null)
-            .show();
-    }
-
-    void showTimetableList() {
-        Cursor c = db.getReadableDatabase().rawQuery(
-            "SELECT id,day_of_week,hour,minute,remind_before,subject,type,room FROM timetable ORDER BY day_of_week, hour, minute",
-            null
-        );
-        ArrayList<Long> ids = new ArrayList<>();
-        ArrayList<String> labels = new ArrayList<>();
-        while (c.moveToNext()) {
-            ids.add(c.getLong(0));
-            int dow = c.getInt(1);
-            String dayName = "Day";
-            for (int i = 0; i < DAY_CONSTANTS.length; i++) if (DAY_CONSTANTS[i] == dow) dayName = DAYS[i];
-            String timeStr = String.format(Locale.US, "%02d:%02d", c.getInt(2), c.getInt(3));
-            String room = c.getString(7);
-            labels.add(dayName + " " + timeStr + "  [" + c.getString(6) + "] " + c.getString(5)
-                + (room != null && !room.isEmpty() ? " (" + room + ")" : "")
-                + "\nAlert: " + (c.getInt(4) > 0 ? c.getInt(4) + " min before" : "At start time"));
-        }
-        c.close();
-
-        if (ids.isEmpty()) {
-            msg("No timetable entries added yet.");
-            return;
-        }
-
-        new AlertDialog.Builder(this)
-            .setTitle("Your Timetable (tap to delete)")
-            .setItems(labels.toArray(new String[0]), (d, pos) -> {
-                long delId = ids.get(pos);
-                TimetableAlarmReceiver.cancelEntry(this, delId);
-                db.getWritableDatabase().delete("timetable", "id=?", new String[]{String.valueOf(delId)});
-                msg("Removed entry and cancelled alert.");
-            })
-            .setPositiveButton("Close", null)
-            .show();
-    }
-
     static class DB extends SQLiteOpenHelper {
-        DB(android.content.Context ctx) { super(ctx, "attendance.db", null, 3); }
+        DB(Context ctx) { super(ctx, "attendance.db", null, 3); }
 
         public void onCreate(SQLiteDatabase d) {
             d.execSQL("CREATE TABLE students(id INTEGER PRIMARY KEY,roll TEXT UNIQUE,name TEXT,student TEXT,parent TEXT)");
