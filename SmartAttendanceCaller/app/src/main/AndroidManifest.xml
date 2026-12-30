@@ -7,7 +7,7 @@
 
     <application
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
-        android:label="Smart Attendance Caller"
+        android:label="Faculty Companion"
         android:allowBackup="false">
 
         <activity android:name=".MainActivity" android:exported="true">
