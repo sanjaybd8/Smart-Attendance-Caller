@@ -164,7 +164,7 @@ public class TimetableActivity extends Activity {
         addBtn.setBackground(roundedBg(COLOR_ACCENT, 10, 0));
         addBtn.setPadding(dp(12), dp(8), dp(12), dp(8));
         addBtn.setStateListAnimator(null);
-        addBtn.setOnClickListener(v -> showAddOrEditDialog(-1, Calendar.MONDAY, 9, 0, 10, "", "Lecture", ""));
+        addBtn.setOnClickListener(v -> showAddOrEditDialog(-1, Calendar.MONDAY, 9, 0, 5, "", "Lecture", ""));
         header.addView(addBtn);
 
         root.addView(header);
@@ -506,7 +506,7 @@ public class TimetableActivity extends Activity {
         if (totalAdded > 0) {
             new AlertDialog.Builder(this)
                 .setTitle("Timetable Generated")
-                .setMessage("Extracted " + totalAdded + " lecture/practical slots from the grid and scheduled reminders (10 min before each).\n\nTap 'Edit' on any card to adjust details.")
+                .setMessage("Extracted " + totalAdded + " lecture/practical slots from the grid and scheduled reminders (5 min before each).\n\nTap 'Edit' on any card to adjust details.")
                 .setPositiveButton("OK", null)
                 .show();
         } else {
@@ -622,12 +622,12 @@ public class TimetableActivity extends Activity {
                 .trim();
             if (subject.isEmpty()) subject = type;
 
-            int remindBefore = 10;
+            int remindBefore = 5;
             ContentValues cv = new ContentValues();
             cv.put("day_of_week", dow);
             cv.put("hour", hr);
             cv.put("minute", min);
-            cv.put("remind_before", remindBefore);
+            cv.put("remind_before", );
             cv.put("subject", subject);
             cv.put("type", type);
             cv.put("room", room);
@@ -718,7 +718,7 @@ public class TimetableActivity extends Activity {
                     .trim();
                 if (subject.isEmpty()) subject = type;
 
-                int remindBefore = 10;
+                int remindBefore = 5;
                 ContentValues cv = new ContentValues();
                 cv.put("day_of_week", currentDay);
                 cv.put("hour", hour);
@@ -800,7 +800,7 @@ public class TimetableActivity extends Activity {
         String[] remindLabels = {"At start time", "5 min before", "10 min before", "15 min before", "30 min before"};
         Spinner remindSpinner = new Spinner(this);
         remindSpinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, remindLabels));
-        int remindIdx = 2; // default 10 min
+        int remindIdx = 1; // default 5 min
         for (int i = 0; i < REMIND_OPTIONS.length; i++) {
             if (REMIND_OPTIONS[i] == initRemind) { remindIdx = i; break; }
         }
