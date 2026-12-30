@@ -7,25 +7,32 @@ import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.pdf.PdfRenderer;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.*;
-import java.io.ByteArrayOutputStream;
+import com.google.mlkit.vision.common.InputImage;
+import com.google.mlkit.vision.text.TextRecognition;
+import com.google.mlkit.vision.text.TextRecognizer;
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
 import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.zip.Inflater;
 
 public class TimetableActivity extends Activity {
     static final int REQ_PICK_PDF = 30;
@@ -117,11 +124,11 @@ public class TimetableActivity extends Activity {
         header.addView(titleBox, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         Button pdfBtn = new Button(this);
-        pdfBtn.setText("Import PDF");
+        pdfBtn.setText("Import Scan / PDF");
         pdfBtn.setAllCaps(false);
         pdfBtn.setTextColor(Color.WHITE);
         pdfBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        pdfBtn.setTextSize(12);
+        pdfBtn.setTextSize(11);
         pdfBtn.setBackground(roundedBg(COLOR_SUCCESS, 10, 0));
         pdfBtn.setPadding(dp(10), dp(8), dp(10), dp(8));
         pdfBtn.setStateListAnimator(null);
@@ -251,7 +258,7 @@ public class TimetableActivity extends Activity {
             empty.addView(t1);
 
             TextView t2 = new TextView(this);
-            t2.setText("Tap 'Import PDF' to auto-generate from a timetable PDF, or '+ Add' to enter manually.");
+            t2.setText("Tap 'Import Scan / PDF' to auto-generate from a photo or PDF, or '+ Add' to enter manually.");
             t2.setTextColor(COLOR_MUTED);
             t2.setTextSize(13);
             t2.setGravity(Gravity.CENTER);
@@ -367,7 +374,8 @@ public class TimetableActivity extends Activity {
     void pickPdf() {
         ensureNotificationPermission();
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        i.setType("application/pdf");
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/pdf", "image/*"});
         i.addCategory(Intent.CATEGORY_OPENABLE);
         startActivityForResult(i, REQ_PICK_PDF);
     }
@@ -376,113 +384,98 @@ public class TimetableActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_PICK_PDF && resultCode == RESULT_OK && data != null) {
-            importTimetableFromPdf(data.getData());
-        }
-    }
-
-    void importTimetableFromPdf(Uri uri) {
-        try (InputStream is = getContentResolver().openInputStream(uri)) {
-            if (is == null) return;
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            byte[] buf = new byte[4096];
-            int len;
-            while ((len = is.read(buf)) != -1) bos.write(buf, 0, len);
-            byte[] pdfBytes = bos.toByteArray();
-
-            String extracted = extractTextFromPdfBytes(pdfBytes);
-            int added = parseAndSaveTimetable(extracted);
-
-            loadTimetable();
-            if (added > 0) {
-                new AlertDialog.Builder(this)
-                    .setTitle("Timetable Generated")
-                    .setMessage("Successfully imported " + added + " lecture/practical entries from PDF and scheduled reminders (10 min before each).")
-                    .setPositiveButton("OK", null)
-                    .show();
+            Uri uri = data.getData();
+            if (uri == null) return;
+            String mime = getContentResolver().getType(uri);
+            if (mime != null && mime.startsWith("image/")) {
+                importFromImageUri(uri);
             } else {
-                new AlertDialog.Builder(this)
-                    .setTitle("No Entries Detected")
-                    .setMessage("Could not find timetable lines in this PDF.\n\nMake sure the PDF contains selectable text (not a scanned photo) with day and time, e.g.:\nMonday 09:00 Java Lecture Room 204\nTuesday 11:00 MAD Lab Practical Lab 2")
-                    .setPositiveButton("OK", null)
-                    .show();
+                importFromPdfUri(uri);
             }
-        } catch (Exception e) {
-            Toast.makeText(this, "PDF import failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
     }
 
-    // Lightweight pure-Java PDF text extractor (supports uncompressed & FlateDecode streams)
-    String extractTextFromPdfBytes(byte[] pdfBytes) {
-        String raw = new String(pdfBytes, StandardCharsets.ISO_8859_1);
-        StringBuilder out = new StringBuilder();
-
-        // 1. Decompress FlateDecode streams and extract (...) text tokens
-        int pos = 0;
-        while ((pos = raw.indexOf("stream", pos)) != -1) {
-            int start = pos + 6;
-            if (start < raw.length() && raw.charAt(start) == '\r') start++;
-            if (start < raw.length() && raw.charAt(start) == '\n') start++;
-            int end = raw.indexOf("endstream", start);
-            if (end == -1) break;
-
-            byte[] chunk = new byte[end - start];
-            System.arraycopy(pdfBytes, start, chunk, 0, chunk.length);
-            String streamText = tryInflate(chunk);
-            if (streamText == null) {
-                streamText = new String(chunk, StandardCharsets.ISO_8859_1);
-            }
-            extractTextTokens(streamText, out);
-            pos = end + 9;
-        }
-
-        // Fallback if no streams matched
-        if (out.length() == 0) {
-            extractTextTokens(raw, out);
-        }
-        return out.toString();
-    }
-
-    String tryInflate(byte[] data) {
+    void importFromImageUri(Uri uri) {
         try {
-            Inflater inflater = new Inflater();
-            inflater.setInput(data);
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            byte[] buffer = new byte[2048];
-            int guard = 0;
-            while (!inflater.finished() && guard++ < 500) {
-                int count = inflater.inflate(buffer);
-                if (count == 0) break;
-                bos.write(buffer, 0, count);
+            InputStream is = getContentResolver().openInputStream(uri);
+            if (is == null) return;
+            Bitmap bitmap = BitmapFactory.decodeStream(is);
+            is.close();
+            if (bitmap == null) {
+                Toast.makeText(this, "Could not read image.", Toast.LENGTH_LONG).show();
+                return;
             }
-            inflater.end();
-            if (bos.size() > 0) return bos.toString("ISO-8859-1");
-        } catch (Exception ignored) {}
-        return null;
-    }
-
-    void extractTextTokens(String content, StringBuilder out) {
-        Matcher m = Pattern.compile("\\(([^()\\\\]*(?:\\\\.[^()\\\\]*)*)\\)\\s*(Tj|'|\")|\\[(.*?)\\]\\s*TJ", Pattern.DOTALL).matcher(content);
-        while (m.find()) {
-            if (m.group(1) != null) {
-                out.append(unescapePdf(m.group(1))).append(" ");
-                if (!"Tj".equals(m.group(2))) out.append("\n");
-            } else if (m.group(3) != null) {
-                Matcher inner = Pattern.compile("\\(([^()\\\\]*(?:\\\\.[^()\\\\]*)*)\\)").matcher(m.group(3));
-                while (inner.find()) {
-                    out.append(unescapePdf(inner.group(1)));
-                }
-                out.append("\n");
-            }
+            runOcrOnBitmaps(Collections.singletonList(bitmap));
+        } catch (Exception e) {
+            Toast.makeText(this, "Image error: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
     }
 
-    String unescapePdf(String s) {
-        return s.replace("\\(", "(")
-                .replace("\\)", ")")
-                .replace("\\\\", "\\")
-                .replace("\\n", "\n")
-                .replace("\\r", " ")
-                .replace("\\t", " ");
+    void importFromPdfUri(Uri uri) {
+        try {
+            ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(uri, "r");
+            if (pfd == null) return;
+            PdfRenderer renderer = new PdfRenderer(pfd);
+            ArrayList<Bitmap> pages = new ArrayList<>();
+            int pageCount = Math.min(renderer.getPageCount(), 5);
+            for (int i = 0; i < pageCount; i++) {
+                PdfRenderer.Page page = renderer.openPage(i);
+                int width = page.getWidth() * 2;
+                int height = page.getHeight() * 2;
+                Bitmap bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                bmp.eraseColor(Color.WHITE);
+                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                pages.add(bmp);
+                page.close();
+            }
+            renderer.close();
+            pfd.close();
+            runOcrOnBitmaps(pages);
+        } catch (Exception e) {
+            Toast.makeText(this, "PDF render error: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    void runOcrOnBitmaps(List<Bitmap> bitmaps) {
+        if (bitmaps.isEmpty()) return;
+        Toast.makeText(this, "Reading timetable with OCR...", Toast.LENGTH_SHORT).show();
+
+        TextRecognizer recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
+        StringBuilder combinedText = new StringBuilder();
+        final int[] remaining = {bitmaps.size()};
+
+        for (Bitmap bmp : bitmaps) {
+            InputImage image = InputImage.fromBitmap(bmp, 0);
+            recognizer.process(image)
+                .addOnSuccessListener(visionText -> {
+                    combinedText.append(visionText.getText()).append("\n");
+                    checkOcrDone(combinedText.toString(), remaining);
+                })
+                .addOnFailureListener(e -> checkOcrDone(combinedText.toString(), remaining));
+        }
+    }
+
+    void checkOcrDone(String fullText, int[] remaining) {
+        remaining[0]--;
+        if (remaining[0] > 0) return;
+
+        int added = parseAndSaveTimetable(fullText);
+        loadTimetable();
+
+        if (added > 0) {
+            new AlertDialog.Builder(this)
+                .setTitle("Timetable Generated")
+                .setMessage("Extracted " + added + " entries using OCR and scheduled reminders (10 min before each).")
+                .setPositiveButton("OK", null)
+                .show();
+        } else {
+            new AlertDialog.Builder(this)
+                .setTitle("No Entries Detected")
+                .setMessage("OCR could not match day + time rows.\n\nPreview of text read:\n" +
+                    (fullText.length() > 300 ? fullText.substring(0, 300) + "..." : fullText))
+                .setPositiveButton("OK", null)
+                .show();
+        }
     }
 
     int parseAndSaveTimetable(String text) {
@@ -519,7 +512,6 @@ public class TimetableActivity extends Activity {
                 Matcher rm = roomPattern.matcher(line);
                 if (rm.find()) room = rm.group(1).trim();
 
-                // Strip day, time, and room keywords to isolate the subject name
                 String subject = line
                     .replaceAll("(?i)\\b(monday|tuesday|wednesday|thursday|friday|saturday|mon|tue|wed|thu|fri|sat)\\b", "")
                     .replaceAll("\\b\\d{1,2}[:.]\\d{2}\\s*(?:AM|PM|am|pm)?\\b", "")
