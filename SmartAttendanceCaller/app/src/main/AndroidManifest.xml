@@ -8,6 +8,8 @@
     <application
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:label="Faculty Companion"
+        android:icon="@drawable/applogo"
+        android:roundIcon="@drawable/applogo"
         android:allowBackup="false">
 
         <activity android:name=".MainActivity" android:exported="true">
