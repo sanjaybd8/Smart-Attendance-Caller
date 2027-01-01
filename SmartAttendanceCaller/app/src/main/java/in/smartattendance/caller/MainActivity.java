@@ -275,9 +275,9 @@ public class MainActivity extends Activity {
             startActivity(new Intent(this, AgentActivity.class));
         });
 
-        addDrawerItem("QR Attendance", () -> {
+        addDrawerItem("Smart Attendance", () -> {
             toggleDrawer(false);
-            startActivity(new Intent(this, QrAttendanceActivity.class));
+            startActivity(new Intent(this, BleAttendanceActivity.class));
         });
 
         addDrawerItem("Daywise Attendance", () -> {
