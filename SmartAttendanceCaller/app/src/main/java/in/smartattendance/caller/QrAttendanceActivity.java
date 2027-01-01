@@ -22,6 +22,7 @@ import com.google.zxing.common.BitMatrix;
 import com.google.zxing.qrcode.QRCodeWriter;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
@@ -31,6 +32,8 @@ import java.util.*;
 public class QrAttendanceActivity extends Activity {
     static final int REQ_PICK_FORM_CSV = 80;
     static final int REQ_PICK_STUDENTS_CSV = 81;
+    static final int REQ_SAVE_CSV = 82;
+    static final int REQ_SAVE_FORM_RESPONSES_CSV = 83;
     static final long SESSION_DURATION_MS = 2 * 60 * 1000L; // 2 minutes
 
     static final String PREFS_NAME = "qr_attendance_prefs";
@@ -53,6 +56,7 @@ public class QrAttendanceActivity extends Activity {
     SharedPreferences prefs;
     String selectedClass = "TYA";
     String activeSessionCode = "";
+    String pendingExportCsv = "";
     CountDownTimer sessionTimer;
 
     Button tyaBtn, tybBtn, importStuBtn, showStuBtn, startBtn, stopBtn;
@@ -117,7 +121,7 @@ public class QrAttendanceActivity extends Activity {
         titleBox.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("Rotating Code • 2-Min Timer • Auto Verify");
+        sub.setText("Rotating Code • 2-Min Timer • CSV Import/Export");
         sub.setTextColor(Color.parseColor("#CBD5E1"));
         sub.setTextSize(11);
         titleBox.addView(sub);
@@ -211,7 +215,7 @@ public class QrAttendanceActivity extends Activity {
         entryIdInput = makeInput("entry.123456789");
         cfgCard.addView(entryIdInput, makeInputLp());
 
-        cfgCard.addView(makeLabel("APPS SCRIPT WEB APP URL (OPTIONAL, AUTO OPEN/CLOSE)"));
+        cfgCard.addView(makeLabel("APPS SCRIPT WEB APP URL (OPTIONAL, AUTO OPEN/CLOSE/CSV)"));
         scriptUrlInput = makeInput("https://script.google.com/macros/s/.../exec");
         cfgCard.addView(scriptUrlInput, makeInputLp());
 
@@ -293,16 +297,16 @@ public class QrAttendanceActivity extends Activity {
         cardLp2.setMargins(0, 0, 0, dp(12));
         body.addView(qrCard, cardLp2);
 
-        // Card 3: CSV Import & Strict Session Code Verification
+        // Card 3: CSV Import, Verification & Downloads
         LinearLayout markCard = new LinearLayout(this);
         markCard.setOrientation(LinearLayout.VERTICAL);
         markCard.setBackground(roundedBg(COLOR_CARD, 14, COLOR_BORDER));
         markCard.setPadding(dp(16), dp(14), dp(16), dp(14));
 
-        markCard.addView(makeLabel("VERIFY & AUTO MARK PRESENT / ABSENT"));
+        markCard.addView(makeLabel("VERIFY, IMPORT & DOWNLOAD CSV"));
 
         TextView mDesc = new TextView(this);
-        mDesc.setText("Import the Google Form CSV. Rows with a missing or wrong Session Code are automatically rejected so old QR screenshots cannot mark attendance.");
+        mDesc.setText("Import the Google Form CSV (handles quoted fields & duplicate emails/rolls automatically). Rows with a wrong Session Code are rejected.");
         mDesc.setTextColor(COLOR_TEXT);
         mDesc.setTextSize(12);
         mDesc.setPadding(0, dp(6), 0, dp(10));
@@ -320,6 +324,36 @@ public class QrAttendanceActivity extends Activity {
         markCard.addView(importBtn, new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ));
+
+        Button downloadBtn = new Button(this);
+        downloadBtn.setText("Download Today's Attendance CSV");
+        downloadBtn.setAllCaps(false);
+        downloadBtn.setTextColor(COLOR_PRIMARY);
+        downloadBtn.setTextSize(13);
+        downloadBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        downloadBtn.setBackground(roundedBg(Color.parseColor("#EBF8FF"), 10, Color.parseColor("#BEE3F8")));
+        downloadBtn.setStateListAnimator(null);
+        downloadBtn.setOnClickListener(v -> downloadTodayCsv());
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        dlp.setMargins(0, dp(10), 0, 0);
+        markCard.addView(downloadBtn, dlp);
+
+        Button downloadFormBtn = new Button(this);
+        downloadFormBtn.setText("Download Google Form Responses CSV");
+        downloadFormBtn.setAllCaps(false);
+        downloadFormBtn.setTextColor(Color.WHITE);
+        downloadFormBtn.setTextSize(13);
+        downloadFormBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        downloadFormBtn.setBackground(roundedBg(COLOR_ACCENT, 10, 0));
+        downloadFormBtn.setStateListAnimator(null);
+        downloadFormBtn.setOnClickListener(v -> downloadGoogleFormResponsesCsv());
+        LinearLayout.LayoutParams dfrp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        dfrp.setMargins(0, dp(10), 0, 0);
+        markCard.addView(downloadFormBtn, dfrp);
 
         body.addView(markCard);
         setContentView(root);
@@ -394,7 +428,6 @@ public class QrAttendanceActivity extends Activity {
             return;
         }
 
-        // Save config for this class
         activeSessionCode = String.format(Locale.US, "%04d", new Random().nextInt(10000));
         prefs.edit()
             .putString(KEY_FORM_URL_PREFIX + selectedClass, formUrl)
@@ -403,7 +436,6 @@ public class QrAttendanceActivity extends Activity {
             .putString(KEY_SESSION_CODE_PREFIX + selectedClass, activeSessionCode)
             .apply();
 
-        // Build QR URL (pre-fill session code if entry ID is provided)
         String finalQrUrl = formUrl;
         try {
             if (!entryId.isEmpty()) {
@@ -416,12 +448,10 @@ public class QrAttendanceActivity extends Activity {
         codeTv.setText("Session Code: " + activeSessionCode);
         statusTv.setText("Show this QR to " + selectedClass + " (" + today() + ")");
 
-        // Auto-open Google Form if Web App URL is configured
         if (!scriptUrl.isEmpty()) {
             callScriptAsync(scriptUrl, "open");
         }
 
-        // Start 2-minute countdown
         if (sessionTimer != null) sessionTimer.cancel();
         timerTv.setTextColor(COLOR_SUCCESS);
         sessionTimer = new CountDownTimer(SESSION_DURATION_MS, 1000) {
@@ -489,6 +519,30 @@ public class QrAttendanceActivity extends Activity {
         }
     }
 
+    ArrayList<String> parseCsvLine(String line) {
+        ArrayList<String> result = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        boolean inQuotes = false;
+        for (int i = 0; i < line.length(); i++) {
+            char ch = line.charAt(i);
+            if (ch == '"') {
+                if (inQuotes && i + 1 < line.length() && line.charAt(i + 1) == '"') {
+                    current.append('"');
+                    i++;
+                } else {
+                    inQuotes = !inQuotes;
+                }
+            } else if (ch == ',' && !inQuotes) {
+                result.add(current.toString().trim());
+                current.setLength(0);
+            } else {
+                current.append(ch);
+            }
+        }
+        result.add(current.toString().trim());
+        return result;
+    }
+
     void pickStudentsCsv() {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.setType("*/*");
@@ -505,16 +559,20 @@ public class QrAttendanceActivity extends Activity {
             SQLiteDatabase w = db.getWritableDatabase();
 
             while ((line = br.readLine()) != null) {
+                if (first) line = line.replace("\uFEFF", "");
                 if (line.trim().isEmpty()) continue;
-                String[] a = line.split(",", -1);
-                if (first && a[0].toLowerCase(Locale.ROOT).contains("roll")) { first = false; continue; }
+                ArrayList<String> cols = parseCsvLine(line);
+                if (first && !cols.isEmpty() && cols.get(0).toLowerCase(Locale.ROOT).contains("roll")) {
+                    first = false;
+                    continue;
+                }
                 first = false;
-                if (a.length < 2) continue;
+                if (cols.size() < 2) continue;
 
-                String roll = a[0].trim();
-                String name = a[1].trim();
-                String sp = a.length >= 3 ? a[2].trim() : "";
-                String pp = a.length >= 4 ? a[3].trim() : "";
+                String roll = cols.get(0).trim();
+                String name = cols.get(1).trim();
+                String sp = cols.size() >= 3 ? cols.get(2).trim() : "";
+                String pp = cols.size() >= 4 ? cols.get(3).trim() : "";
                 if (roll.isEmpty() || name.isEmpty()) continue;
 
                 ContentValues v = new ContentValues();
@@ -570,6 +628,90 @@ public class QrAttendanceActivity extends Activity {
         startActivityForResult(i, REQ_PICK_FORM_CSV);
     }
 
+    void downloadTodayCsv() {
+        String day = today();
+        SQLiteDatabase r = db.getReadableDatabase();
+        Cursor c = r.rawQuery(
+            "SELECT s.roll, s.name, COALESCE(a.present, 0) " +
+            "FROM students s LEFT JOIN attendance a " +
+            "ON s.roll=a.roll AND s.class_name=a.class_name AND a.day=? " +
+            "WHERE s.class_name=? ORDER BY CAST(s.roll AS INTEGER), s.roll",
+            new String[]{day, selectedClass}
+        );
+
+        StringBuilder csv = new StringBuilder("Roll No.,Student Name,Status,Date,Class\n");
+        int count = 0;
+        while (c.moveToNext()) {
+            count++;
+            String roll = c.getString(0).replace("\"", "\"\"");
+            String name = c.getString(1).replace("\"", "\"\"");
+            String status = c.getInt(2) == 1 ? "Present" : "Absent";
+            csv.append("\"").append(roll).append("\",")
+               .append("\"").append(name).append("\",")
+               .append(status).append(",")
+               .append(day).append(",")
+               .append(selectedClass).append("\n");
+        }
+        c.close();
+
+        if (count == 0) {
+            Toast.makeText(this, "No students in " + selectedClass + " to export.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        pendingExportCsv = csv.toString();
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.setType("text/csv");
+        i.putExtra(Intent.EXTRA_TITLE, selectedClass + "_Attendance_" + day + ".csv");
+        startActivityForResult(i, REQ_SAVE_CSV);
+    }
+
+    void downloadGoogleFormResponsesCsv() {
+        String scriptUrl = scriptUrlInput.getText().toString().trim();
+        if (scriptUrl.isEmpty()) {
+            Toast.makeText(this, "Paste your Apps Script Web App URL first.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        statusTv.setText("Fetching Google Form responses...");
+        new Thread(() -> {
+            try {
+                String sep = scriptUrl.contains("?") ? "&" : "?";
+                URL url = new URL(scriptUrl + sep + "action=csv");
+                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setInstanceFollowRedirects(true);
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(10000);
+
+                BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), "UTF-8"));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null) {
+                    sb.append(line).append("\n");
+                }
+                br.close();
+                conn.disconnect();
+
+                String result = sb.toString();
+                if (result.startsWith("ERROR:")) {
+                    runOnUiThread(() -> Toast.makeText(this, result, Toast.LENGTH_LONG).show());
+                    return;
+                }
+
+                pendingExportCsv = result;
+                runOnUiThread(() -> {
+                    statusTv.setText("Responses fetched. Choose where to save the CSV.");
+                    Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    i.setType("text/csv");
+                    i.putExtra(Intent.EXTRA_TITLE, selectedClass + "_Form_Responses_" + today() + ".csv");
+                    startActivityForResult(i, REQ_SAVE_FORM_RESPONSES_CSV);
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> Toast.makeText(this, "Download failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+            }
+        }).start();
+    }
+
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
@@ -579,6 +721,13 @@ public class QrAttendanceActivity extends Activity {
             importStudentsForClass(data.getData());
         } else if (req == REQ_PICK_FORM_CSV) {
             processGoogleFormCsv(data.getData());
+        } else if (req == REQ_SAVE_CSV || req == REQ_SAVE_FORM_RESPONSES_CSV) {
+            try (OutputStream os = getContentResolver().openOutputStream(data.getData())) {
+                os.write(pendingExportCsv.getBytes("UTF-8"));
+                Toast.makeText(this, "CSV saved successfully!", Toast.LENGTH_LONG).show();
+            } catch (Exception e) {
+                Toast.makeText(this, "Save failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            }
         }
     }
 
@@ -589,35 +738,48 @@ public class QrAttendanceActivity extends Activity {
             boolean header = true;
             int rollCol = 1;
             int codeCol = -1;
+            int emailCol = -1;
             HashSet<String> presentRolls = new HashSet<>();
+            HashSet<String> seenEmails = new HashSet<>();
             int rejectedCount = 0;
+            int duplicateCount = 0;
             String expectedCode = activeSessionCode.trim();
 
             while ((line = br.readLine()) != null) {
+                if (header) line = line.replace("\uFEFF", "");
                 if (line.trim().isEmpty()) continue;
-                String[] cols = line.split(",", -1);
+                ArrayList<String> cols = parseCsvLine(line);
                 if (header) {
                     header = false;
-                    // Auto-detect Roll Number and Session Code columns by header name
-                    for (int idx = 0; idx < cols.length; idx++) {
-                        String h = cols[idx].replace("\"", "").toLowerCase(Locale.ROOT).trim();
+                    for (int idx = 0; idx < cols.size(); idx++) {
+                        String h = cols.get(idx).toLowerCase(Locale.ROOT).trim();
                         if (h.contains("roll")) rollCol = idx;
                         if (h.contains("code") || h.contains("session")) codeCol = idx;
+                        if (h.contains("email")) emailCol = idx;
                     }
                     continue;
                 }
-                if (cols.length <= rollCol) continue;
+                if (cols.size() <= rollCol) continue;
 
-                // Verify Session Code if both the column and active code exist
+                // Reject duplicate submissions from the same email
+                if (emailCol >= 0 && emailCol < cols.size()) {
+                    String email = cols.get(emailCol).toLowerCase(Locale.ROOT).trim();
+                    if (!email.isEmpty() && !seenEmails.add(email)) {
+                        duplicateCount++;
+                        continue;
+                    }
+                }
+
+                // Verify Session Code if both column and active code exist
                 if (codeCol >= 0 && !expectedCode.isEmpty()) {
-                    String rowCode = codeCol < cols.length ? cols[codeCol].replace("\"", "").trim() : "";
+                    String rowCode = codeCol < cols.size() ? cols.get(codeCol).trim() : "";
                     if (!expectedCode.equals(rowCode)) {
                         rejectedCount++;
                         continue;
                     }
                 }
 
-                String rawRoll = cols[rollCol].replace("\"", "").trim();
+                String rawRoll = cols.get(rollCol).trim();
                 if (!rawRoll.isEmpty()) {
                     presentRolls.add(normalizeRoll(rawRoll));
                 }
@@ -651,7 +813,8 @@ public class QrAttendanceActivity extends Activity {
                     "\nTotal students: " + total +
                     "\nPresent: " + presentCount +
                     "\nAbsent: " + absentCount +
-                    "\nRejected (wrong/old code): " + rejectedCount
+                    "\nRejected (wrong/old code): " + rejectedCount +
+                    "\nDuplicates ignored: " + duplicateCount
                 )
                 .setPositiveButton("OK", null)
                 .show();
