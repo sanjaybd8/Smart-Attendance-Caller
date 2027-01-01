@@ -26,6 +26,7 @@ import java.util.*;
 
 public class QrAttendanceActivity extends Activity {
     static final int REQ_PICK_FORM_CSV = 80;
+    static final int REQ_PICK_STUDENTS_CSV = 81;
     static final String PREFS_NAME = "qr_attendance_prefs";
     static final String KEY_FORM_URL_PREFIX = "google_form_url_";
 
@@ -42,7 +43,7 @@ public class QrAttendanceActivity extends Activity {
     SharedPreferences prefs;
     String selectedClass = "TYA";
 
-    Button tyaBtn, tybBtn;
+    Button tyaBtn, tybBtn, importStuBtn, showStuBtn;
     EditText urlInput;
     ImageView qrImage;
     TextView statusTv;
@@ -115,7 +116,7 @@ public class QrAttendanceActivity extends Activity {
         LinearLayout classBar = new LinearLayout(this);
         classBar.setOrientation(LinearLayout.HORIZONTAL);
         classBar.setBackgroundColor(Color.WHITE);
-        classBar.setPadding(dp(12), dp(10), dp(12), dp(10));
+        classBar.setPadding(dp(12), dp(10), dp(12), dp(6));
         classBar.setWeightSum(2f);
 
         tyaBtn = new Button(this);
@@ -147,6 +148,41 @@ public class QrAttendanceActivity extends Activity {
         classBar.addView(tybBtn, tp2);
 
         root.addView(classBar);
+
+        // Student Actions Row: Import & Show Students List
+        LinearLayout stuBar = new LinearLayout(this);
+        stuBar.setOrientation(LinearLayout.HORIZONTAL);
+        stuBar.setBackgroundColor(Color.WHITE);
+        stuBar.setPadding(dp(12), dp(4), dp(12), dp(10));
+        stuBar.setWeightSum(2f);
+
+        importStuBtn = new Button(this);
+        importStuBtn.setText("Import TYA List");
+        importStuBtn.setAllCaps(false);
+        importStuBtn.setTextColor(COLOR_ACCENT);
+        importStuBtn.setTextSize(12);
+        importStuBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        importStuBtn.setBackground(roundedBg(Color.parseColor("#EBF8FF"), 8, Color.parseColor("#BEE3F8")));
+        importStuBtn.setStateListAnimator(null);
+        importStuBtn.setOnClickListener(v -> pickStudentsCsv());
+        LinearLayout.LayoutParams sp1 = new LinearLayout.LayoutParams(0, dp(36), 1f);
+        sp1.setMargins(0, 0, dp(6), 0);
+        stuBar.addView(importStuBtn, sp1);
+
+        showStuBtn = new Button(this);
+        showStuBtn.setText("Show TYA List");
+        showStuBtn.setAllCaps(false);
+        showStuBtn.setTextColor(COLOR_TEXT);
+        showStuBtn.setTextSize(12);
+        showStuBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        showStuBtn.setBackground(roundedBg(Color.parseColor("#EDF2F7"), 8, COLOR_BORDER));
+        showStuBtn.setStateListAnimator(null);
+        showStuBtn.setOnClickListener(v -> showStudentsList());
+        LinearLayout.LayoutParams sp2 = new LinearLayout.LayoutParams(0, dp(36), 1f);
+        sp2.setMargins(dp(6), 0, 0, 0);
+        stuBar.addView(showStuBtn, sp2);
+
+        root.addView(stuBar);
 
         ScrollView scroll = new ScrollView(this);
         LinearLayout body = new LinearLayout(this);
@@ -270,6 +306,83 @@ public class QrAttendanceActivity extends Activity {
         tyaBtn.setBackground(roundedBg(isA ? COLOR_PRIMARY : Color.parseColor("#EDF2F7"), 10, 0));
         tybBtn.setTextColor(!isA ? Color.WHITE : COLOR_MUTED);
         tybBtn.setBackground(roundedBg(!isA ? COLOR_PRIMARY : Color.parseColor("#EDF2F7"), 10, 0));
+
+        if (importStuBtn != null) importStuBtn.setText("Import " + selectedClass + " List");
+        if (showStuBtn != null) showStuBtn.setText("Show " + selectedClass + " List");
+    }
+
+    void pickStudentsCsv() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.setType("*/*");
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        startActivityForResult(i, REQ_PICK_STUDENTS_CSV);
+    }
+
+    void importStudentsForClass(Uri uri) {
+        try {
+            BufferedReader br = new BufferedReader(new InputStreamReader(getContentResolver().openInputStream(uri), "UTF-8"));
+            String line;
+            int n = 0;
+            boolean first = true;
+            SQLiteDatabase w = db.getWritableDatabase();
+
+            while ((line = br.readLine()) != null) {
+                if (line.trim().isEmpty()) continue;
+                String[] a = line.split(",", -1);
+                if (first && a[0].toLowerCase(Locale.ROOT).contains("roll")) { first = false; continue; }
+                first = false;
+                if (a.length < 2) continue;
+
+                String roll = a[0].trim();
+                String name = a[1].trim();
+                String sp = a.length >= 3 ? a[2].trim() : "";
+                String pp = a.length >= 4 ? a[3].trim() : "";
+                if (roll.isEmpty() || name.isEmpty()) continue;
+
+                ContentValues v = new ContentValues();
+                v.put("roll", roll);
+                v.put("name", name);
+                v.put("student", sp);
+                v.put("parent", pp);
+                v.put("class_name", selectedClass);
+                w.insertWithOnConflict("students", null, v, SQLiteDatabase.CONFLICT_REPLACE);
+                n++;
+            }
+            br.close();
+            Toast.makeText(this, n + " students imported into " + selectedClass, Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "Import failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    void showStudentsList() {
+        Cursor c = db.getReadableDatabase().rawQuery(
+            "SELECT roll, name, student, parent FROM students WHERE class_name=? ORDER BY CAST(roll AS INTEGER), roll",
+            new String[]{selectedClass}
+        );
+        StringBuilder sb = new StringBuilder();
+        int count = 0;
+        while (c.moveToNext()) {
+            count++;
+            String roll = c.getString(0);
+            String name = c.getString(1);
+            String sp = c.getString(2) != null ? c.getString(2) : "";
+            String pp = c.getString(3) != null ? c.getString(3) : "";
+            sb.append(roll).append("  —  ").append(name);
+            if (!sp.isEmpty() || !pp.isEmpty()) {
+                sb.append("\nS: ").append(sp).append("  |  P: ").append(pp);
+            }
+            sb.append("\n\n");
+        }
+        c.close();
+
+        new AlertDialog.Builder(this)
+            .setTitle(selectedClass + " Students (" + count + ")")
+            .setMessage(count == 0
+                ? "No students found in " + selectedClass + ". Tap 'Import " + selectedClass + " List' first."
+                : sb.toString())
+            .setPositiveButton("OK", null)
+            .show();
     }
 
     void loadClassFormUrl() {
@@ -311,7 +424,11 @@ public class QrAttendanceActivity extends Activity {
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
-        if (req == REQ_PICK_FORM_CSV && res == RESULT_OK && data != null && data.getData() != null) {
+        if (res != RESULT_OK || data == null || data.getData() == null) return;
+
+        if (req == REQ_PICK_STUDENTS_CSV) {
+            importStudentsForClass(data.getData());
+        } else if (req == REQ_PICK_FORM_CSV) {
             processGoogleFormCsv(data.getData());
         }
     }
