@@ -16,6 +16,7 @@ import android.os.Bundle;
 import android.os.CountDownTimer;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.View;
 import android.widget.*;
 import com.google.zxing.BarcodeFormat;
 import com.google.zxing.common.BitMatrix;
@@ -37,9 +38,11 @@ public class QrAttendanceActivity extends Activity {
     static final long SESSION_DURATION_MS = 2 * 60 * 1000L; // 2 minutes
 
     static final String PREFS_NAME = "qr_attendance_prefs";
-    static final String KEY_FORM_URL_PREFIX = "google_form_url_";
-    static final String KEY_ENTRY_ID_PREFIX = "entry_id_";
-    static final String KEY_SCRIPT_URL_PREFIX = "script_url_";
+    static final String KEY_CLASSES = "class_list";
+    static final String KEY_SELECTED_CLASS = "last_selected_class";
+    static final String KEY_SHARED_FORM_URL = "shared_google_form_url";
+    static final String KEY_SHARED_ENTRY_ID = "shared_entry_id";
+    static final String KEY_SHARED_SCRIPT_URL = "shared_script_url";
     static final String KEY_SESSION_CODE_PREFIX = "session_code_";
 
     static final int COLOR_PRIMARY = Color.parseColor("#1A365D");
@@ -54,12 +57,16 @@ public class QrAttendanceActivity extends Activity {
 
     MainActivity.DB db;
     SharedPreferences prefs;
-    String selectedClass = "TYA";
+    ArrayList<String> classList = new ArrayList<>();
+    ArrayAdapter<String> classAdapter;
+    String selectedClass = "";
     String activeSessionCode = "";
     String pendingExportCsv = "";
     CountDownTimer sessionTimer;
 
-    Button tyaBtn, tybBtn, importStuBtn, showStuBtn, startBtn, stopBtn;
+    Spinner classSpinner;
+    Button addClassBtn, importStuBtn, showStuBtn, startBtn, stopBtn;
+    Button importBtn, downloadBtn, downloadFormBtn, clearFormBtn;
     EditText urlInput, entryIdInput, scriptUrlInput;
     ImageView qrImage;
     TextView codeTv, timerTv, statusTv;
@@ -69,8 +76,15 @@ public class QrAttendanceActivity extends Activity {
         super.onCreate(savedInstanceState);
         db = new MainActivity.DB(this);
         prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        loadClassList();
         buildUI();
-        loadClassSettings();
+        refreshClassUI();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        saveClassSettings();
     }
 
     String today() {
@@ -89,6 +103,39 @@ public class QrAttendanceActivity extends Activity {
         gd.setCornerRadius(dp(radiusDp));
         if (strokeColor != 0) gd.setStroke(dp(1), strokeColor);
         return gd;
+    }
+
+    void loadClassList() {
+        classList.clear();
+        String saved = prefs.getString(KEY_CLASSES, "");
+        if (!saved.isEmpty()) {
+            for (String s : saved.split(",")) {
+                String trimmed = s.trim();
+                if (!trimmed.isEmpty() && !classList.contains(trimmed)) {
+                    classList.add(trimmed);
+                }
+            }
+        }
+        String last = prefs.getString(KEY_SELECTED_CLASS, "");
+        if (!last.isEmpty() && classList.contains(last)) {
+            selectedClass = last;
+        } else if (!classList.isEmpty()) {
+            selectedClass = classList.get(0);
+        } else {
+            selectedClass = "";
+        }
+    }
+
+    void saveClassList() {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < classList.size(); i++) {
+            if (i > 0) sb.append(",");
+            sb.append(classList.get(i));
+        }
+        prefs.edit()
+            .putString(KEY_CLASSES, sb.toString())
+            .putString(KEY_SELECTED_CLASS, selectedClass)
+            .apply();
     }
 
     void buildUI() {
@@ -121,39 +168,56 @@ public class QrAttendanceActivity extends Activity {
         titleBox.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("Rotating Code • 2-Min Timer • CSV Import/Export");
+        sub.setText("Custom Classes • Rotating Code • 2-Min Timer");
         sub.setTextColor(Color.parseColor("#CBD5E1"));
         sub.setTextSize(11);
         titleBox.addView(sub);
         header.addView(titleBox, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         root.addView(header);
 
-        // Class Toggle Bar (TYA / TYB)
+        // Dynamic Class Selector Bar (Dropdown + "+ Add Class")
         LinearLayout classBar = new LinearLayout(this);
         classBar.setOrientation(LinearLayout.HORIZONTAL);
         classBar.setBackgroundColor(Color.WHITE);
+        classBar.setGravity(Gravity.CENTER_VERTICAL);
         classBar.setPadding(dp(12), dp(10), dp(12), dp(6));
-        classBar.setWeightSum(2f);
 
-        tyaBtn = new Button(this);
-        tyaBtn.setText("TYA");
-        tyaBtn.setAllCaps(false);
-        tyaBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        tyaBtn.setStateListAnimator(null);
-        tyaBtn.setOnClickListener(v -> switchClass("TYA"));
-        LinearLayout.LayoutParams tp1 = new LinearLayout.LayoutParams(0, dp(38), 1f);
-        tp1.setMargins(0, 0, dp(6), 0);
-        classBar.addView(tyaBtn, tp1);
+        classSpinner = new Spinner(this);
+        classSpinner.setBackground(roundedBg(Color.parseColor("#F8FAFC"), 8, COLOR_BORDER));
+        classAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, classList);
+        classSpinner.setAdapter(classAdapter);
+        classSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                if (pos >= 0 && pos < classList.size()) {
+                    String chosen = classList.get(pos);
+                    if (!chosen.equals(selectedClass)) {
+                        saveClassSettings();
+                        stopAttendanceSession(false);
+                        selectedClass = chosen;
+                        prefs.edit().putString(KEY_SELECTED_CLASS, selectedClass).apply();
+                        refreshClassUI();
+                    }
+                }
+            }
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {}
+        });
+        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        spLp.setMargins(0, 0, dp(8), 0);
+        classBar.addView(classSpinner, spLp);
 
-        tybBtn = new Button(this);
-        tybBtn.setText("TYB");
-        tybBtn.setAllCaps(false);
-        tybBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        tybBtn.setStateListAnimator(null);
-        tybBtn.setOnClickListener(v -> switchClass("TYB"));
-        LinearLayout.LayoutParams tp2 = new LinearLayout.LayoutParams(0, dp(38), 1f);
-        tp2.setMargins(dp(6), 0, 0, 0);
-        classBar.addView(tybBtn, tp2);
+        addClassBtn = new Button(this);
+        addClassBtn.setText("+ Add Class");
+        addClassBtn.setAllCaps(false);
+        addClassBtn.setTextColor(Color.WHITE);
+        addClassBtn.setTextSize(12);
+        addClassBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        addClassBtn.setBackground(roundedBg(COLOR_PRIMARY, 8, 0));
+        addClassBtn.setPadding(dp(12), 0, dp(12), 0);
+        addClassBtn.setStateListAnimator(null);
+        addClassBtn.setOnClickListener(v -> showAddClassDialog());
+        classBar.addView(addClassBtn, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)));
 
         root.addView(classBar);
 
@@ -165,27 +229,31 @@ public class QrAttendanceActivity extends Activity {
         stuBar.setWeightSum(2f);
 
         importStuBtn = new Button(this);
-        importStuBtn.setText("Import TYA List");
+        importStuBtn.setText("Import Student List");
         importStuBtn.setAllCaps(false);
         importStuBtn.setTextColor(COLOR_ACCENT);
         importStuBtn.setTextSize(12);
         importStuBtn.setTypeface(Typeface.DEFAULT_BOLD);
         importStuBtn.setBackground(roundedBg(Color.parseColor("#EBF8FF"), 8, Color.parseColor("#BEE3F8")));
         importStuBtn.setStateListAnimator(null);
-        importStuBtn.setOnClickListener(v -> pickStudentsCsv());
+        importStuBtn.setOnClickListener(v -> {
+            if (ensureClassSelected()) pickStudentsCsv();
+        });
         LinearLayout.LayoutParams sp1 = new LinearLayout.LayoutParams(0, dp(36), 1f);
         sp1.setMargins(0, 0, dp(6), 0);
         stuBar.addView(importStuBtn, sp1);
 
         showStuBtn = new Button(this);
-        showStuBtn.setText("Show TYA List");
+        showStuBtn.setText("Show Student List");
         showStuBtn.setAllCaps(false);
         showStuBtn.setTextColor(COLOR_TEXT);
         showStuBtn.setTextSize(12);
         showStuBtn.setTypeface(Typeface.DEFAULT_BOLD);
         showStuBtn.setBackground(roundedBg(Color.parseColor("#EDF2F7"), 8, COLOR_BORDER));
         showStuBtn.setStateListAnimator(null);
-        showStuBtn.setOnClickListener(v -> showStudentsList());
+        showStuBtn.setOnClickListener(v -> {
+            if (ensureClassSelected()) showStudentsList();
+        });
         LinearLayout.LayoutParams sp2 = new LinearLayout.LayoutParams(0, dp(36), 1f);
         sp2.setMargins(dp(6), 0, 0, 0);
         stuBar.addView(showStuBtn, sp2);
@@ -201,13 +269,13 @@ public class QrAttendanceActivity extends Activity {
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
         ));
 
-        // Card 1: Form & Automation Config
+        // Card 1: Shared Form & Automation Config
         LinearLayout cfgCard = new LinearLayout(this);
         cfgCard.setOrientation(LinearLayout.VERTICAL);
         cfgCard.setBackground(roundedBg(COLOR_CARD, 14, COLOR_BORDER));
         cfgCard.setPadding(dp(16), dp(14), dp(16), dp(14));
 
-        cfgCard.addView(makeLabel("GOOGLE FORM URL"));
+        cfgCard.addView(makeLabel("SHARED GOOGLE FORM URL (ALL CLASSES)"));
         urlInput = makeInput("https://docs.google.com/forms/d/e/.../viewform");
         cfgCard.addView(urlInput, makeInputLp());
 
@@ -215,9 +283,27 @@ public class QrAttendanceActivity extends Activity {
         entryIdInput = makeInput("entry.123456789");
         cfgCard.addView(entryIdInput, makeInputLp());
 
-        cfgCard.addView(makeLabel("APPS SCRIPT WEB APP URL (OPTIONAL, AUTO OPEN/CLOSE/CSV)"));
+        cfgCard.addView(makeLabel("APPS SCRIPT WEB APP URL (OPTIONAL, AUTO OPEN/CLOSE/CSV/CLEAR)"));
         scriptUrlInput = makeInput("https://script.google.com/macros/s/.../exec");
         cfgCard.addView(scriptUrlInput, makeInputLp());
+
+        Button saveCfgBtn = new Button(this);
+        saveCfgBtn.setText("Save URLs Permanently");
+        saveCfgBtn.setAllCaps(false);
+        saveCfgBtn.setTextColor(COLOR_PRIMARY);
+        saveCfgBtn.setTextSize(12);
+        saveCfgBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        saveCfgBtn.setBackground(roundedBg(Color.parseColor("#EBF8FF"), 8, Color.parseColor("#BEE3F8")));
+        saveCfgBtn.setStateListAnimator(null);
+        saveCfgBtn.setOnClickListener(v -> {
+            saveClassSettings();
+            Toast.makeText(this, "URLs saved permanently for all classes!", Toast.LENGTH_SHORT).show();
+        });
+        LinearLayout.LayoutParams scp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(36)
+        );
+        scp.setMargins(0, 0, 0, dp(10));
+        cfgCard.addView(saveCfgBtn, scp);
 
         LinearLayout btnRow = new LinearLayout(this);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -231,7 +317,9 @@ public class QrAttendanceActivity extends Activity {
         startBtn.setTypeface(Typeface.DEFAULT_BOLD);
         startBtn.setBackground(roundedBg(COLOR_ACCENT, 10, 0));
         startBtn.setStateListAnimator(null);
-        startBtn.setOnClickListener(v -> startAttendanceSession());
+        startBtn.setOnClickListener(v -> {
+            if (ensureClassSelected()) startAttendanceSession();
+        });
         LinearLayout.LayoutParams bp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         bp1.setMargins(0, 0, dp(6), 0);
         btnRow.addView(startBtn, bp1);
@@ -284,7 +372,7 @@ public class QrAttendanceActivity extends Activity {
         qrCard.addView(qrImage, new LinearLayout.LayoutParams(dp(230), dp(230)));
 
         statusTv = new TextView(this);
-        statusTv.setText("Tap 'Start 2-Min QR' to generate a fresh code & QR.");
+        statusTv.setText("Tap '+ Add Class' above to create your first class.");
         statusTv.setTextColor(COLOR_MUTED);
         statusTv.setTextSize(12);
         statusTv.setGravity(Gravity.CENTER);
@@ -297,13 +385,13 @@ public class QrAttendanceActivity extends Activity {
         cardLp2.setMargins(0, 0, 0, dp(12));
         body.addView(qrCard, cardLp2);
 
-        // Card 3: CSV Import, Verification & Downloads
+        // Card 3: Post-Attendance Actions (Enabled after attendance ends)
         LinearLayout markCard = new LinearLayout(this);
         markCard.setOrientation(LinearLayout.VERTICAL);
         markCard.setBackground(roundedBg(COLOR_CARD, 14, COLOR_BORDER));
         markCard.setPadding(dp(16), dp(14), dp(16), dp(14));
 
-        markCard.addView(makeLabel("VERIFY, IMPORT & DOWNLOAD CSV"));
+        markCard.addView(makeLabel("POST-ATTENDANCE ACTIONS (ENABLED AFTER QR ENDS)"));
 
         TextView mDesc = new TextView(this);
         mDesc.setText("Import the Google Form CSV (handles quoted fields & duplicate emails/rolls automatically). Rows with a wrong Session Code are rejected.");
@@ -312,7 +400,7 @@ public class QrAttendanceActivity extends Activity {
         mDesc.setPadding(0, dp(6), 0, dp(10));
         markCard.addView(mDesc);
 
-        Button importBtn = new Button(this);
+        importBtn = new Button(this);
         importBtn.setText("Import & Verify Google Form CSV");
         importBtn.setAllCaps(false);
         importBtn.setTextColor(Color.WHITE);
@@ -320,12 +408,14 @@ public class QrAttendanceActivity extends Activity {
         importBtn.setTypeface(Typeface.DEFAULT_BOLD);
         importBtn.setBackground(roundedBg(COLOR_SUCCESS, 10, 0));
         importBtn.setStateListAnimator(null);
-        importBtn.setOnClickListener(v -> pickFormCsv());
+        importBtn.setOnClickListener(v -> {
+            if (ensureClassSelected()) pickFormCsv();
+        });
         markCard.addView(importBtn, new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ));
 
-        Button downloadBtn = new Button(this);
+        downloadBtn = new Button(this);
         downloadBtn.setText("Download Today's Attendance CSV");
         downloadBtn.setAllCaps(false);
         downloadBtn.setTextColor(COLOR_PRIMARY);
@@ -333,14 +423,16 @@ public class QrAttendanceActivity extends Activity {
         downloadBtn.setTypeface(Typeface.DEFAULT_BOLD);
         downloadBtn.setBackground(roundedBg(Color.parseColor("#EBF8FF"), 10, Color.parseColor("#BEE3F8")));
         downloadBtn.setStateListAnimator(null);
-        downloadBtn.setOnClickListener(v -> downloadTodayCsv());
+        downloadBtn.setOnClickListener(v -> {
+            if (ensureClassSelected()) downloadTodayCsv();
+        });
         LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         );
         dlp.setMargins(0, dp(10), 0, 0);
         markCard.addView(downloadBtn, dlp);
 
-        Button downloadFormBtn = new Button(this);
+        downloadFormBtn = new Button(this);
         downloadFormBtn.setText("Download Google Form Responses CSV");
         downloadFormBtn.setAllCaps(false);
         downloadFormBtn.setTextColor(Color.WHITE);
@@ -348,16 +440,85 @@ public class QrAttendanceActivity extends Activity {
         downloadFormBtn.setTypeface(Typeface.DEFAULT_BOLD);
         downloadFormBtn.setBackground(roundedBg(COLOR_ACCENT, 10, 0));
         downloadFormBtn.setStateListAnimator(null);
-        downloadFormBtn.setOnClickListener(v -> downloadGoogleFormResponsesCsv());
+        downloadFormBtn.setOnClickListener(v -> {
+            if (ensureClassSelected()) downloadGoogleFormResponsesCsv();
+        });
         LinearLayout.LayoutParams dfrp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         );
         dfrp.setMargins(0, dp(10), 0, 0);
         markCard.addView(downloadFormBtn, dfrp);
 
+        clearFormBtn = new Button(this);
+        clearFormBtn.setText("Clear Form Responses (Next Lecture)");
+        clearFormBtn.setAllCaps(false);
+        clearFormBtn.setTextColor(Color.WHITE);
+        clearFormBtn.setTextSize(13);
+        clearFormBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        clearFormBtn.setBackground(roundedBg(COLOR_DANGER, 10, 0));
+        clearFormBtn.setStateListAnimator(null);
+        clearFormBtn.setOnClickListener(v -> confirmClearFormResponses());
+        LinearLayout.LayoutParams cfrp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        cfrp.setMargins(0, dp(10), 0, 0);
+        markCard.addView(clearFormBtn, cfrp);
+
         body.addView(markCard);
         setContentView(root);
-        updateClassTabs();
+        setPostAttendanceButtonsEnabled(false);
+    }
+
+    boolean ensureClassSelected() {
+        if (selectedClass.isEmpty()) {
+            Toast.makeText(this, "Tap '+ Add Class' first to create a class.", Toast.LENGTH_SHORT).show();
+            showAddClassDialog();
+            return false;
+        }
+        return true;
+    }
+
+    void showAddClassDialog() {
+        EditText input = new EditText(this);
+        input.setHint("e.g. SY-CSE, BTech-ECE, Division A");
+        input.setSingleLine(true);
+        LinearLayout box = new LinearLayout(this);
+        box.setPadding(dp(20), dp(12), dp(20), dp(4));
+        box.addView(input, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ));
+
+        new AlertDialog.Builder(this)
+            .setTitle("Add New Class")
+            .setView(box)
+            .setPositiveButton("Add", (d, w) -> {
+                String name = input.getText().toString().replace(",", "").trim();
+                if (name.isEmpty()) {
+                    Toast.makeText(this, "Please enter a valid class name.", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (!classList.contains(name)) {
+                    classList.add(name);
+                    classAdapter.notifyDataSetChanged();
+                }
+                selectedClass = name;
+                saveClassList();
+                classSpinner.setSelection(classList.indexOf(name));
+                refreshClassUI();
+                Toast.makeText(this, "Added class: " + name, Toast.LENGTH_SHORT).show();
+            })
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
+    void setPostAttendanceButtonsEnabled(boolean enabled) {
+        Button[] postButtons = { importBtn, downloadBtn, downloadFormBtn, clearFormBtn };
+        for (Button b : postButtons) {
+            if (b != null) {
+                b.setEnabled(enabled);
+                b.setAlpha(enabled ? 1.0f : 0.45f);
+            }
+        }
     }
 
     TextView makeLabel(String text) {
@@ -387,28 +548,36 @@ public class QrAttendanceActivity extends Activity {
         return lp;
     }
 
-    void switchClass(String cls) {
-        stopAttendanceSession(false);
-        selectedClass = cls;
-        updateClassTabs();
-        loadClassSettings();
+    void saveClassSettings() {
+        prefs.edit()
+            .putString(KEY_SHARED_FORM_URL, urlInput.getText().toString().trim())
+            .putString(KEY_SHARED_ENTRY_ID, entryIdInput.getText().toString().trim())
+            .putString(KEY_SHARED_SCRIPT_URL, scriptUrlInput.getText().toString().trim())
+            .apply();
     }
 
-    void updateClassTabs() {
-        boolean isA = "TYA".equals(selectedClass);
-        tyaBtn.setTextColor(isA ? Color.WHITE : COLOR_MUTED);
-        tyaBtn.setBackground(roundedBg(isA ? COLOR_PRIMARY : Color.parseColor("#EDF2F7"), 10, 0));
-        tybBtn.setTextColor(!isA ? Color.WHITE : COLOR_MUTED);
-        tybBtn.setBackground(roundedBg(!isA ? COLOR_PRIMARY : Color.parseColor("#EDF2F7"), 10, 0));
+    void refreshClassUI() {
+        urlInput.setText(prefs.getString(KEY_SHARED_FORM_URL, ""));
+        entryIdInput.setText(prefs.getString(KEY_SHARED_ENTRY_ID, ""));
+        scriptUrlInput.setText(prefs.getString(KEY_SHARED_SCRIPT_URL, ""));
 
-        if (importStuBtn != null) importStuBtn.setText("Import " + selectedClass + " List");
-        if (showStuBtn != null) showStuBtn.setText("Show " + selectedClass + " List");
-    }
+        if (selectedClass.isEmpty()) {
+            importStuBtn.setText("Import Student List");
+            showStuBtn.setText("Show Student List");
+            codeTv.setText("Session Code: ----");
+            timerTv.setText("No class selected");
+            timerTv.setTextColor(COLOR_MUTED);
+            qrImage.setImageDrawable(null);
+            statusTv.setText("Tap '+ Add Class' above to create your first class.");
+            setPostAttendanceButtonsEnabled(false);
+            return;
+        }
 
-    void loadClassSettings() {
-        urlInput.setText(prefs.getString(KEY_FORM_URL_PREFIX + selectedClass, ""));
-        entryIdInput.setText(prefs.getString(KEY_ENTRY_ID_PREFIX + selectedClass, ""));
-        scriptUrlInput.setText(prefs.getString(KEY_SCRIPT_URL_PREFIX + selectedClass, ""));
+        int idx = classList.indexOf(selectedClass);
+        if (idx >= 0) classSpinner.setSelection(idx);
+
+        importStuBtn.setText("Import " + selectedClass + " List");
+        showStuBtn.setText("Show " + selectedClass + " List");
         activeSessionCode = prefs.getString(KEY_SESSION_CODE_PREFIX + selectedClass, "");
 
         codeTv.setText(activeSessionCode.isEmpty() ? "Session Code: ----" : "Last Code: " + activeSessionCode);
@@ -416,6 +585,7 @@ public class QrAttendanceActivity extends Activity {
         timerTv.setTextColor(COLOR_MUTED);
         qrImage.setImageDrawable(null);
         statusTv.setText("Tap 'Start 2-Min QR' to start a new " + selectedClass + " session.");
+        setPostAttendanceButtonsEnabled(!activeSessionCode.isEmpty());
     }
 
     void startAttendanceSession() {
@@ -428,13 +598,13 @@ public class QrAttendanceActivity extends Activity {
             return;
         }
 
+        saveClassSettings();
         activeSessionCode = String.format(Locale.US, "%04d", new Random().nextInt(10000));
         prefs.edit()
-            .putString(KEY_FORM_URL_PREFIX + selectedClass, formUrl)
-            .putString(KEY_ENTRY_ID_PREFIX + selectedClass, entryId)
-            .putString(KEY_SCRIPT_URL_PREFIX + selectedClass, scriptUrl)
             .putString(KEY_SESSION_CODE_PREFIX + selectedClass, activeSessionCode)
             .apply();
+
+        setPostAttendanceButtonsEnabled(false);
 
         String finalQrUrl = formUrl;
         try {
@@ -478,6 +648,7 @@ public class QrAttendanceActivity extends Activity {
         timerTv.setText("Session Closed");
         timerTv.setTextColor(COLOR_DANGER);
         statusTv.setText("QR hidden. Import the CSV to verify code " + (activeSessionCode.isEmpty() ? "----" : activeSessionCode) + ".");
+        setPostAttendanceButtonsEnabled(!activeSessionCode.isEmpty());
 
         if (closeRemoteForm) {
             String scriptUrl = scriptUrlInput.getText().toString().trim();
@@ -712,6 +883,52 @@ public class QrAttendanceActivity extends Activity {
         }).start();
     }
 
+    void confirmClearFormResponses() {
+        String scriptUrl = scriptUrlInput.getText().toString().trim();
+        if (scriptUrl.isEmpty()) {
+            Toast.makeText(this, "Paste your Apps Script Web App URL first.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+            .setTitle("Clear Previous Responses?")
+            .setMessage("Make sure you have already downloaded and imported the CSV for the current lecture. This will clear all Google Form and Sheet responses so the form is ready for the next lecture.")
+            .setPositiveButton("Clear Now", (d, w) -> clearGoogleFormResponses(scriptUrl))
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
+    void clearGoogleFormResponses(String scriptUrl) {
+        statusTv.setText("Clearing Google Form responses...");
+        new Thread(() -> {
+            try {
+                String sep = scriptUrl.contains("?") ? "&" : "?";
+                URL url = new URL(scriptUrl + sep + "action=clear");
+                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setInstanceFollowRedirects(true);
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(10000);
+
+                BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), "UTF-8"));
+                String resp = br.readLine();
+                br.close();
+                conn.disconnect();
+
+                runOnUiThread(() -> {
+                    if ("CLEARED".equals(resp)) {
+                        statusTv.setText("Form & Sheet cleared. Ready for next lecture!");
+                        Toast.makeText(this, "Previous responses cleared!", Toast.LENGTH_LONG).show();
+                    } else {
+                        statusTv.setText("Clear response: " + resp);
+                        Toast.makeText(this, "Response: " + resp, Toast.LENGTH_LONG).show();
+                    }
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> Toast.makeText(this, "Clear failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+            }
+        }).start();
+    }
+
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
@@ -761,7 +978,6 @@ public class QrAttendanceActivity extends Activity {
                 }
                 if (cols.size() <= rollCol) continue;
 
-                // Reject duplicate submissions from the same email
                 if (emailCol >= 0 && emailCol < cols.size()) {
                     String email = cols.get(emailCol).toLowerCase(Locale.ROOT).trim();
                     if (!email.isEmpty() && !seenEmails.add(email)) {
@@ -770,7 +986,6 @@ public class QrAttendanceActivity extends Activity {
                     }
                 }
 
-                // Verify Session Code if both column and active code exist
                 if (codeCol >= 0 && !expectedCode.isEmpty()) {
                     String rowCode = codeCol < cols.size() ? cols.get(codeCol).trim() : "";
                     if (!expectedCode.equals(rowCode)) {
