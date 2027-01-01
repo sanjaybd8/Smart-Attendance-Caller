@@ -274,7 +274,17 @@ public class MainActivity extends Activity {
             toggleDrawer(false);
             startActivity(new Intent(this, AgentActivity.class));
         });
-       
+
+        addDrawerItem("QR Attendance", () -> {
+            toggleDrawer(false);
+            startActivity(new Intent(this, QrAttendanceActivity.class));
+        });
+
+        addDrawerItem("Daywise Attendance", () -> {
+            toggleDrawer(false);
+            startActivity(new Intent(this, DayWiseAttendanceActivity.class));
+        });
+     
         container.addView(drawerPanel, new FrameLayout.LayoutParams(
             drawerWidth, FrameLayout.LayoutParams.MATCH_PARENT
         ));
