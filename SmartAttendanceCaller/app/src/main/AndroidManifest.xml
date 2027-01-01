@@ -24,6 +24,9 @@
         <activity android:name=".TimetableActivity" android:exported="false"/>
         <activity android:name=".NotesActivity" android:exported="false"/>
         <activity android:name=".AgentActivity" android:exported="false"/>
+        <activity android:name=".DayWiseAttendanceActivity" android:exported="false"/>
+        <activity android:name=".QrAttendanceActivity" android:exported="false"/>
+     
 
         <receiver android:name=".TimetableAlarmReceiver" android:exported="true">
             <intent-filter>
