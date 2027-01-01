@@ -13,6 +13,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.CountDownTimer;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.widget.*;
@@ -21,18 +22,27 @@ import com.google.zxing.common.BitMatrix;
 import com.google.zxing.qrcode.QRCodeWriter;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
 public class QrAttendanceActivity extends Activity {
     static final int REQ_PICK_FORM_CSV = 80;
     static final int REQ_PICK_STUDENTS_CSV = 81;
+    static final long SESSION_DURATION_MS = 2 * 60 * 1000L; // 2 minutes
+
     static final String PREFS_NAME = "qr_attendance_prefs";
     static final String KEY_FORM_URL_PREFIX = "google_form_url_";
+    static final String KEY_ENTRY_ID_PREFIX = "entry_id_";
+    static final String KEY_SCRIPT_URL_PREFIX = "script_url_";
+    static final String KEY_SESSION_CODE_PREFIX = "session_code_";
 
     static final int COLOR_PRIMARY = Color.parseColor("#1A365D");
     static final int COLOR_ACCENT = Color.parseColor("#2B6CB0");
     static final int COLOR_SUCCESS = Color.parseColor("#2F855A");
+    static final int COLOR_DANGER = Color.parseColor("#C53030");
     static final int COLOR_BG = Color.parseColor("#F4F6F9");
     static final int COLOR_CARD = Color.WHITE;
     static final int COLOR_TEXT = Color.parseColor("#1A202C");
@@ -42,11 +52,13 @@ public class QrAttendanceActivity extends Activity {
     MainActivity.DB db;
     SharedPreferences prefs;
     String selectedClass = "TYA";
+    String activeSessionCode = "";
+    CountDownTimer sessionTimer;
 
-    Button tyaBtn, tybBtn, importStuBtn, showStuBtn;
-    EditText urlInput;
+    Button tyaBtn, tybBtn, importStuBtn, showStuBtn, startBtn, stopBtn;
+    EditText urlInput, entryIdInput, scriptUrlInput;
     ImageView qrImage;
-    TextView statusTv;
+    TextView codeTv, timerTv, statusTv;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -54,7 +66,7 @@ public class QrAttendanceActivity extends Activity {
         db = new MainActivity.DB(this);
         prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         buildUI();
-        loadClassFormUrl();
+        loadClassSettings();
     }
 
     String today() {
@@ -105,7 +117,7 @@ public class QrAttendanceActivity extends Activity {
         titleBox.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("TYA & TYB • Google Form QR • Auto Present / Absent");
+        sub.setText("Rotating Code • 2-Min Timer • Auto Verify");
         sub.setTextColor(Color.parseColor("#CBD5E1"));
         sub.setTextSize(11);
         titleBox.addView(sub);
@@ -124,11 +136,7 @@ public class QrAttendanceActivity extends Activity {
         tyaBtn.setAllCaps(false);
         tyaBtn.setTypeface(Typeface.DEFAULT_BOLD);
         tyaBtn.setStateListAnimator(null);
-        tyaBtn.setOnClickListener(v -> {
-            selectedClass = "TYA";
-            updateClassTabs();
-            loadClassFormUrl();
-        });
+        tyaBtn.setOnClickListener(v -> switchClass("TYA"));
         LinearLayout.LayoutParams tp1 = new LinearLayout.LayoutParams(0, dp(38), 1f);
         tp1.setMargins(0, 0, dp(6), 0);
         classBar.addView(tyaBtn, tp1);
@@ -138,11 +146,7 @@ public class QrAttendanceActivity extends Activity {
         tybBtn.setAllCaps(false);
         tybBtn.setTypeface(Typeface.DEFAULT_BOLD);
         tybBtn.setStateListAnimator(null);
-        tybBtn.setOnClickListener(v -> {
-            selectedClass = "TYB";
-            updateClassTabs();
-            loadClassFormUrl();
-        });
+        tybBtn.setOnClickListener(v -> switchClass("TYB"));
         LinearLayout.LayoutParams tp2 = new LinearLayout.LayoutParams(0, dp(38), 1f);
         tp2.setMargins(dp(6), 0, 0, 0);
         classBar.addView(tybBtn, tp2);
@@ -193,97 +197,119 @@ public class QrAttendanceActivity extends Activity {
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
         ));
 
-        // Card 1: Form Link & QR Generator
+        // Card 1: Form & Automation Config
+        LinearLayout cfgCard = new LinearLayout(this);
+        cfgCard.setOrientation(LinearLayout.VERTICAL);
+        cfgCard.setBackground(roundedBg(COLOR_CARD, 14, COLOR_BORDER));
+        cfgCard.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+        cfgCard.addView(makeLabel("GOOGLE FORM URL"));
+        urlInput = makeInput("https://docs.google.com/forms/d/e/.../viewform");
+        cfgCard.addView(urlInput, makeInputLp());
+
+        cfgCard.addView(makeLabel("SESSION CODE FIELD ID (OPTIONAL, e.g. entry.123456)"));
+        entryIdInput = makeInput("entry.123456789");
+        cfgCard.addView(entryIdInput, makeInputLp());
+
+        cfgCard.addView(makeLabel("APPS SCRIPT WEB APP URL (OPTIONAL, AUTO OPEN/CLOSE)"));
+        scriptUrlInput = makeInput("https://script.google.com/macros/s/.../exec");
+        cfgCard.addView(scriptUrlInput, makeInputLp());
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setWeightSum(2f);
+
+        startBtn = new Button(this);
+        startBtn.setText("Start 2-Min QR");
+        startBtn.setAllCaps(false);
+        startBtn.setTextColor(Color.WHITE);
+        startBtn.setTextSize(13);
+        startBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        startBtn.setBackground(roundedBg(COLOR_ACCENT, 10, 0));
+        startBtn.setStateListAnimator(null);
+        startBtn.setOnClickListener(v -> startAttendanceSession());
+        LinearLayout.LayoutParams bp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        bp1.setMargins(0, 0, dp(6), 0);
+        btnRow.addView(startBtn, bp1);
+
+        stopBtn = new Button(this);
+        stopBtn.setText("Close Session");
+        stopBtn.setAllCaps(false);
+        stopBtn.setTextColor(Color.WHITE);
+        stopBtn.setTextSize(13);
+        stopBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        stopBtn.setBackground(roundedBg(COLOR_DANGER, 10, 0));
+        stopBtn.setStateListAnimator(null);
+        stopBtn.setOnClickListener(v -> stopAttendanceSession(true));
+        LinearLayout.LayoutParams bp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        bp2.setMargins(dp(6), 0, 0, 0);
+        btnRow.addView(stopBtn, bp2);
+
+        cfgCard.addView(btnRow);
+        LinearLayout.LayoutParams cardLp1 = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        cardLp1.setMargins(0, 0, 0, dp(12));
+        body.addView(cfgCard, cardLp1);
+
+        // Card 2: Live QR Code + Rotating Code + Timer
         LinearLayout qrCard = new LinearLayout(this);
         qrCard.setOrientation(LinearLayout.VERTICAL);
         qrCard.setGravity(Gravity.CENTER_HORIZONTAL);
         qrCard.setBackground(roundedBg(COLOR_CARD, 14, COLOR_BORDER));
-        qrCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+        qrCard.setPadding(dp(16), dp(14), dp(16), dp(14));
 
-        TextView label = new TextView(this);
-        label.setText("GOOGLE FORM LINK");
-        label.setTextColor(COLOR_MUTED);
-        label.setTextSize(11);
-        label.setTypeface(Typeface.DEFAULT_BOLD);
-        qrCard.addView(label, new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ));
+        codeTv = new TextView(this);
+        codeTv.setText("Session Code: ----");
+        codeTv.setTextColor(COLOR_PRIMARY);
+        codeTv.setTextSize(18);
+        codeTv.setTypeface(Typeface.DEFAULT_BOLD);
+        qrCard.addView(codeTv);
 
-        urlInput = new EditText(this);
-        urlInput.setHint("Paste Google Form link here...");
-        urlInput.setTextSize(13);
-        urlInput.setSingleLine(true);
-        urlInput.setBackground(roundedBg(Color.parseColor("#F8FAFC"), 8, COLOR_BORDER));
-        urlInput.setPadding(dp(12), dp(10), dp(12), dp(10));
-        LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        );
-        ip.setMargins(0, dp(6), 0, dp(10));
-        qrCard.addView(urlInput, ip);
+        timerTv = new TextView(this);
+        timerTv.setText("Ready (2:00 window)");
+        timerTv.setTextColor(COLOR_SUCCESS);
+        timerTv.setTextSize(14);
+        timerTv.setTypeface(Typeface.DEFAULT_BOLD);
+        timerTv.setPadding(0, dp(4), 0, dp(10));
+        qrCard.addView(timerTv);
 
-        Button genBtn = new Button(this);
-        genBtn.setText("Save Link & Generate QR");
-        genBtn.setAllCaps(false);
-        genBtn.setTextColor(Color.WHITE);
-        genBtn.setTextSize(13);
-        genBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        genBtn.setBackground(roundedBg(COLOR_ACCENT, 10, 0));
-        genBtn.setStateListAnimator(null);
-        genBtn.setOnClickListener(v -> {
-            String url = urlInput.getText().toString().trim();
-            if (url.isEmpty()) {
-                Toast.makeText(this, "Please paste the Google Form URL for " + selectedClass, Toast.LENGTH_SHORT).show();
-                return;
-            }
-            prefs.edit().putString(KEY_FORM_URL_PREFIX + selectedClass, url).apply();
-            generateQr(url);
-        });
-        qrCard.addView(genBtn, new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ));
-
-        // QR Code Display
         qrImage = new ImageView(this);
         qrImage.setBackground(roundedBg(Color.WHITE, 10, COLOR_BORDER));
         qrImage.setPadding(dp(8), dp(8), dp(8), dp(8));
-        LinearLayout.LayoutParams qrp = new LinearLayout.LayoutParams(dp(240), dp(240));
-        qrp.setMargins(0, dp(16), 0, dp(8));
-        qrCard.addView(qrImage, qrp);
+        qrCard.addView(qrImage, new LinearLayout.LayoutParams(dp(230), dp(230)));
 
         statusTv = new TextView(this);
+        statusTv.setText("Tap 'Start 2-Min QR' to generate a fresh code & QR.");
         statusTv.setTextColor(COLOR_MUTED);
         statusTv.setTextSize(12);
         statusTv.setGravity(Gravity.CENTER);
+        statusTv.setPadding(0, dp(8), 0, 0);
         qrCard.addView(statusTv);
 
-        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams cardLp2 = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         );
-        cardLp.setMargins(0, 0, 0, dp(14));
-        body.addView(qrCard, cardLp);
+        cardLp2.setMargins(0, 0, 0, dp(12));
+        body.addView(qrCard, cardLp2);
 
-        // Card 2: Auto-Mark Present & Absent from Google Form CSV
+        // Card 3: CSV Import & Strict Session Code Verification
         LinearLayout markCard = new LinearLayout(this);
         markCard.setOrientation(LinearLayout.VERTICAL);
         markCard.setBackground(roundedBg(COLOR_CARD, 14, COLOR_BORDER));
         markCard.setPadding(dp(16), dp(14), dp(16), dp(14));
 
-        TextView mTitle = new TextView(this);
-        mTitle.setText("AUTO MARK PRESENT / ABSENT");
-        mTitle.setTextColor(COLOR_MUTED);
-        mTitle.setTextSize(11);
-        mTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        markCard.addView(mTitle);
+        markCard.addView(makeLabel("VERIFY & AUTO MARK PRESENT / ABSENT"));
 
         TextView mDesc = new TextView(this);
-        mDesc.setText("Download the Google Form responses Sheet as CSV and import it here. Anyone in your selected class list who submitted is marked PRESENT; everyone else is marked ABSENT.");
+        mDesc.setText("Import the Google Form CSV. Rows with a missing or wrong Session Code are automatically rejected so old QR screenshots cannot mark attendance.");
         mDesc.setTextColor(COLOR_TEXT);
         mDesc.setTextSize(12);
         mDesc.setPadding(0, dp(6), 0, dp(10));
         markCard.addView(mDesc);
 
         Button importBtn = new Button(this);
-        importBtn.setText("Import Google Form CSV");
+        importBtn.setText("Import & Verify Google Form CSV");
         importBtn.setAllCaps(false);
         importBtn.setTextColor(Color.WHITE);
         importBtn.setTextSize(13);
@@ -300,6 +326,40 @@ public class QrAttendanceActivity extends Activity {
         updateClassTabs();
     }
 
+    TextView makeLabel(String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(COLOR_MUTED);
+        tv.setTextSize(10);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        return tv;
+    }
+
+    EditText makeInput(String hint) {
+        EditText et = new EditText(this);
+        et.setHint(hint);
+        et.setTextSize(12);
+        et.setSingleLine(true);
+        et.setBackground(roundedBg(Color.parseColor("#F8FAFC"), 8, COLOR_BORDER));
+        et.setPadding(dp(10), dp(8), dp(10), dp(8));
+        return et;
+    }
+
+    LinearLayout.LayoutParams makeInputLp() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        lp.setMargins(0, dp(4), 0, dp(10));
+        return lp;
+    }
+
+    void switchClass(String cls) {
+        stopAttendanceSession(false);
+        selectedClass = cls;
+        updateClassTabs();
+        loadClassSettings();
+    }
+
     void updateClassTabs() {
         boolean isA = "TYA".equals(selectedClass);
         tyaBtn.setTextColor(isA ? Color.WHITE : COLOR_MUTED);
@@ -309,6 +369,124 @@ public class QrAttendanceActivity extends Activity {
 
         if (importStuBtn != null) importStuBtn.setText("Import " + selectedClass + " List");
         if (showStuBtn != null) showStuBtn.setText("Show " + selectedClass + " List");
+    }
+
+    void loadClassSettings() {
+        urlInput.setText(prefs.getString(KEY_FORM_URL_PREFIX + selectedClass, ""));
+        entryIdInput.setText(prefs.getString(KEY_ENTRY_ID_PREFIX + selectedClass, ""));
+        scriptUrlInput.setText(prefs.getString(KEY_SCRIPT_URL_PREFIX + selectedClass, ""));
+        activeSessionCode = prefs.getString(KEY_SESSION_CODE_PREFIX + selectedClass, "");
+
+        codeTv.setText(activeSessionCode.isEmpty() ? "Session Code: ----" : "Last Code: " + activeSessionCode);
+        timerTv.setText("Ready (2:00 window)");
+        timerTv.setTextColor(COLOR_MUTED);
+        qrImage.setImageDrawable(null);
+        statusTv.setText("Tap 'Start 2-Min QR' to start a new " + selectedClass + " session.");
+    }
+
+    void startAttendanceSession() {
+        String formUrl = urlInput.getText().toString().trim();
+        String entryId = entryIdInput.getText().toString().trim();
+        String scriptUrl = scriptUrlInput.getText().toString().trim();
+
+        if (formUrl.isEmpty()) {
+            Toast.makeText(this, "Paste your Google Form URL first.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        // Save config for this class
+        activeSessionCode = String.format(Locale.US, "%04d", new Random().nextInt(10000));
+        prefs.edit()
+            .putString(KEY_FORM_URL_PREFIX + selectedClass, formUrl)
+            .putString(KEY_ENTRY_ID_PREFIX + selectedClass, entryId)
+            .putString(KEY_SCRIPT_URL_PREFIX + selectedClass, scriptUrl)
+            .putString(KEY_SESSION_CODE_PREFIX + selectedClass, activeSessionCode)
+            .apply();
+
+        // Build QR URL (pre-fill session code if entry ID is provided)
+        String finalQrUrl = formUrl;
+        try {
+            if (!entryId.isEmpty()) {
+                String sep = formUrl.contains("?") ? "&" : "?";
+                finalQrUrl = formUrl + sep + "usp=pp_url&" + entryId + "=" + URLEncoder.encode(activeSessionCode, "UTF-8");
+            }
+        } catch (Exception ignored) {}
+
+        generateQr(finalQrUrl);
+        codeTv.setText("Session Code: " + activeSessionCode);
+        statusTv.setText("Show this QR to " + selectedClass + " (" + today() + ")");
+
+        // Auto-open Google Form if Web App URL is configured
+        if (!scriptUrl.isEmpty()) {
+            callScriptAsync(scriptUrl, "open");
+        }
+
+        // Start 2-minute countdown
+        if (sessionTimer != null) sessionTimer.cancel();
+        timerTv.setTextColor(COLOR_SUCCESS);
+        sessionTimer = new CountDownTimer(SESSION_DURATION_MS, 1000) {
+            @Override
+            public void onTick(long ms) {
+                long sec = ms / 1000;
+                timerTv.setText(String.format(Locale.US, "Time left: %02d:%02d", sec / 60, sec % 60));
+                if (sec <= 30) timerTv.setTextColor(COLOR_DANGER);
+            }
+
+            @Override
+            public void onFinish() {
+                stopAttendanceSession(true);
+            }
+        }.start();
+    }
+
+    void stopAttendanceSession(boolean closeRemoteForm) {
+        if (sessionTimer != null) {
+            sessionTimer.cancel();
+            sessionTimer = null;
+        }
+        qrImage.setImageDrawable(null);
+        timerTv.setText("Session Closed");
+        timerTv.setTextColor(COLOR_DANGER);
+        statusTv.setText("QR hidden. Import the CSV to verify code " + (activeSessionCode.isEmpty() ? "----" : activeSessionCode) + ".");
+
+        if (closeRemoteForm) {
+            String scriptUrl = scriptUrlInput.getText().toString().trim();
+            if (!scriptUrl.isEmpty()) {
+                callScriptAsync(scriptUrl, "close");
+            }
+        }
+    }
+
+    void callScriptAsync(String scriptUrl, String action) {
+        new Thread(() -> {
+            try {
+                String sep = scriptUrl.contains("?") ? "&" : "?";
+                URL url = new URL(scriptUrl + sep + "action=" + action);
+                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(5000);
+                conn.setReadTimeout(5000);
+                conn.getResponseCode();
+                conn.disconnect();
+            } catch (Exception ignored) {}
+        }).start();
+    }
+
+    void generateQr(String url) {
+        try {
+            int size = 600;
+            QRCodeWriter writer = new QRCodeWriter();
+            BitMatrix matrix = writer.encode(url, BarcodeFormat.QR_CODE, size, size);
+            Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.RGB_565);
+            for (int x = 0; x < size; x++) {
+                for (int y = 0; y < size; y++) {
+                    bmp.setPixel(x, y, matrix.get(x, y) ? Color.BLACK : Color.WHITE);
+                }
+            }
+            qrImage.setImageBitmap(bmp);
+        } catch (Exception e) {
+            statusTv.setText("QR error: " + e.getMessage());
+        }
     }
 
     void pickStudentsCsv() {
@@ -385,35 +563,6 @@ public class QrAttendanceActivity extends Activity {
             .show();
     }
 
-    void loadClassFormUrl() {
-        String savedUrl = prefs.getString(KEY_FORM_URL_PREFIX + selectedClass, "");
-        urlInput.setText(savedUrl);
-        if (!savedUrl.isEmpty()) {
-            generateQr(savedUrl);
-        } else {
-            qrImage.setImageDrawable(null);
-            statusTv.setText("Paste the Google Form link for " + selectedClass + " above to generate its QR code.");
-        }
-    }
-
-    void generateQr(String url) {
-        try {
-            int size = 600;
-            QRCodeWriter writer = new QRCodeWriter();
-            BitMatrix matrix = writer.encode(url, BarcodeFormat.QR_CODE, size, size);
-            Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.RGB_565);
-            for (int x = 0; x < size; x++) {
-                for (int y = 0; y < size; y++) {
-                    bmp.setPixel(x, y, matrix.get(x, y) ? Color.BLACK : Color.WHITE);
-                }
-            }
-            qrImage.setImageBitmap(bmp);
-            statusTv.setText("Show this QR to " + selectedClass + " students (" + today() + ")");
-        } catch (Exception e) {
-            statusTv.setText("QR error: " + e.getMessage());
-        }
-    }
-
     void pickFormCsv() {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.setType("*/*");
@@ -438,15 +587,37 @@ public class QrAttendanceActivity extends Activity {
             BufferedReader br = new BufferedReader(new InputStreamReader(getContentResolver().openInputStream(uri), "UTF-8"));
             String line;
             boolean header = true;
+            int rollCol = 1;
+            int codeCol = -1;
             HashSet<String> presentRolls = new HashSet<>();
+            int rejectedCount = 0;
+            String expectedCode = activeSessionCode.trim();
 
-            // Google Form CSV default format: Timestamp, Roll Number, Student Name
             while ((line = br.readLine()) != null) {
                 if (line.trim().isEmpty()) continue;
                 String[] cols = line.split(",", -1);
-                if (header) { header = false; continue; }
-                if (cols.length < 2) continue;
-                String rawRoll = cols[1].replace("\"", "").trim();
+                if (header) {
+                    header = false;
+                    // Auto-detect Roll Number and Session Code columns by header name
+                    for (int idx = 0; idx < cols.length; idx++) {
+                        String h = cols[idx].replace("\"", "").toLowerCase(Locale.ROOT).trim();
+                        if (h.contains("roll")) rollCol = idx;
+                        if (h.contains("code") || h.contains("session")) codeCol = idx;
+                    }
+                    continue;
+                }
+                if (cols.length <= rollCol) continue;
+
+                // Verify Session Code if both the column and active code exist
+                if (codeCol >= 0 && !expectedCode.isEmpty()) {
+                    String rowCode = codeCol < cols.length ? cols[codeCol].replace("\"", "").trim() : "";
+                    if (!expectedCode.equals(rowCode)) {
+                        rejectedCount++;
+                        continue;
+                    }
+                }
+
+                String rawRoll = cols[rollCol].replace("\"", "").trim();
                 if (!rawRoll.isEmpty()) {
                     presentRolls.add(normalizeRoll(rawRoll));
                 }
@@ -473,13 +644,14 @@ public class QrAttendanceActivity extends Activity {
             c.close();
 
             new AlertDialog.Builder(this)
-                .setTitle(selectedClass + " Attendance Updated")
+                .setTitle(selectedClass + " Attendance Verified")
                 .setMessage(
                     "Date: " + day +
+                    "\nVerified Code: " + (expectedCode.isEmpty() ? "(none)" : expectedCode) +
                     "\nTotal students: " + total +
-                    "\nPresent (submitted Form): " + presentCount +
-                    "\nAbsent (auto-marked): " + absentCount +
-                    "\n\nOpen Day-Wise Attendance to review or export the monthly sheet."
+                    "\nPresent: " + presentCount +
+                    "\nAbsent: " + absentCount +
+                    "\nRejected (wrong/old code): " + rejectedCount
                 )
                 .setPositiveButton("OK", null)
                 .show();
@@ -492,5 +664,11 @@ public class QrAttendanceActivity extends Activity {
         String digits = r.replaceAll("[^0-9]", "");
         if (!digits.isEmpty()) return String.valueOf(Integer.parseInt(digits));
         return r.trim().toLowerCase(Locale.ROOT);
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (sessionTimer != null) sessionTimer.cancel();
     }
 }
