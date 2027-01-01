@@ -721,12 +721,12 @@ public class MainActivity extends Activity {
     }
 
     static class DB extends SQLiteOpenHelper {
-        DB(Context ctx) { super(ctx, "attendance.db", null, 4); }
+        DB(Context ctx) { super(ctx, "attendance.db", null, 5); }
 
         public void onCreate(SQLiteDatabase d) {
-            d.execSQL("CREATE TABLE students(id INTEGER PRIMARY KEY,roll TEXT UNIQUE,name TEXT,student TEXT,parent TEXT)");
-            d.execSQL("CREATE TABLE attendance(id INTEGER PRIMARY KEY,roll TEXT,day TEXT,present INTEGER,UNIQUE(roll,day))");
-            d.execSQL("CREATE TABLE call_log(id INTEGER PRIMARY KEY,roll TEXT,day TEXT,result TEXT,reason TEXT,remarks TEXT)");
+            d.execSQL("CREATE TABLE students(id INTEGER PRIMARY KEY,roll TEXT,name TEXT,student TEXT,parent TEXT,class_name TEXT DEFAULT 'TYA',UNIQUE(roll,class_name))");
+            d.execSQL("CREATE TABLE attendance(id INTEGER PRIMARY KEY,roll TEXT,class_name TEXT DEFAULT 'TYA',day TEXT,present INTEGER,UNIQUE(roll,class_name,day))");
+            d.execSQL("CREATE TABLE call_log(id INTEGER PRIMARY KEY,roll TEXT,class_name TEXT DEFAULT 'TYA',day TEXT,result TEXT,reason TEXT,remarks TEXT)");
             d.execSQL("CREATE TABLE timetable(id INTEGER PRIMARY KEY AUTOINCREMENT,day_of_week INTEGER,hour INTEGER,minute INTEGER,remind_before INTEGER,subject TEXT,type TEXT,room TEXT)");
             d.execSQL("CREATE TABLE notes(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT,content TEXT,updated_at TEXT)");
         }
@@ -741,6 +741,11 @@ public class MainActivity extends Activity {
             }
             if (oldVersion < 4) {
                 d.execSQL("CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT,content TEXT,updated_at TEXT)");
+            }
+            if (oldVersion < 5) {
+                d.execSQL("ALTER TABLE students ADD COLUMN class_name TEXT DEFAULT 'TYA'");
+                d.execSQL("ALTER TABLE attendance ADD COLUMN class_name TEXT DEFAULT 'TYA'");
+                d.execSQL("ALTER TABLE call_log ADD COLUMN class_name TEXT DEFAULT 'TYA'");
             }
         }
     }
