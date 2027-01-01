@@ -2,23 +2,33 @@ package in.smartattendance.caller;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ContentValues;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.*;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
 public class DayWiseAttendanceActivity extends Activity {
     static final int SAVE_MONTHLY_CSV = 90;
+    static final int PICK_STUDENTS_CLASS = 91;
+
+    static final String PREFS_NAME = "qr_attendance_prefs";
+    static final String KEY_CLASSES = "class_list";
+    static final String KEY_SELECTED_CLASS = "last_selected_class";
 
     static final int COLOR_PRIMARY = Color.parseColor("#1A365D");
     static final int COLOR_ACCENT = Color.parseColor("#2B6CB0");
@@ -31,10 +41,14 @@ public class DayWiseAttendanceActivity extends Activity {
     static final int COLOR_BORDER = Color.parseColor("#E2E8F0");
 
     MainActivity.DB db;
-    String selectedClass = "TYA";
+    SharedPreferences prefs;
+    ArrayList<String> classList = new ArrayList<>();
+    ArrayAdapter<String> classAdapter;
+    String selectedClass = "";
     Calendar monthCal = Calendar.getInstance();
 
-    Button tyaBtn, tybBtn;
+    Spinner classSpinner;
+    Button addClassBtn, importStuBtn, showStuBtn;
     TextView monthTv;
     LinearLayout listContainer;
     String pendingCsv = "";
@@ -43,8 +57,17 @@ public class DayWiseAttendanceActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         db = new MainActivity.DB(this);
+        prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         buildUI();
-        loadDayWiseList();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // Reload classes every time this screen opens so newly added classes appear immediately
+        loadClassList();
+        if (classAdapter != null) classAdapter.notifyDataSetChanged();
+        refreshClassUI();
     }
 
     int dp(int value) {
@@ -67,6 +90,39 @@ public class DayWiseAttendanceActivity extends Activity {
 
     String monthLabel() {
         return new SimpleDateFormat("MMMM yyyy", Locale.US).format(monthCal.getTime());
+    }
+
+    void loadClassList() {
+        classList.clear();
+        String saved = prefs.getString(KEY_CLASSES, "");
+        if (!saved.isEmpty()) {
+            for (String s : saved.split(",")) {
+                String trimmed = s.trim();
+                if (!trimmed.isEmpty() && !classList.contains(trimmed)) {
+                    classList.add(trimmed);
+                }
+            }
+        }
+        String last = prefs.getString(KEY_SELECTED_CLASS, "");
+        if (!last.isEmpty() && classList.contains(last)) {
+            selectedClass = last;
+        } else if (!classList.isEmpty()) {
+            selectedClass = classList.get(0);
+        } else {
+            selectedClass = "";
+        }
+    }
+
+    void saveClassList() {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < classList.size(); i++) {
+            if (i > 0) sb.append(",");
+            sb.append(classList.get(i));
+        }
+        prefs.edit()
+            .putString(KEY_CLASSES, sb.toString())
+            .putString(KEY_SELECTED_CLASS, selectedClass)
+            .apply();
     }
 
     void buildUI() {
@@ -99,7 +155,7 @@ public class DayWiseAttendanceActivity extends Activity {
         titleBox.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("TYA & TYB • Monthly Excel Export");
+        sub.setText("All Custom Classes • Monthly Excel Export");
         sub.setTextColor(Color.parseColor("#CBD5E1"));
         sub.setTextSize(11);
         titleBox.addView(sub);
@@ -114,46 +170,102 @@ public class DayWiseAttendanceActivity extends Activity {
         exportBtn.setBackground(roundedBg(COLOR_SUCCESS, 8, 0));
         exportBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
         exportBtn.setStateListAnimator(null);
-        exportBtn.setOnClickListener(v -> exportMonthlyExcel());
+        exportBtn.setOnClickListener(v -> {
+            if (ensureClassSelected()) exportMonthlyExcel();
+        });
         header.addView(exportBtn);
 
         root.addView(header);
 
-        // Class Toggle Bar (TYA / TYB)
+        // Dynamic Class Selector Bar (Dropdown + "+ Add Class")
         LinearLayout classBar = new LinearLayout(this);
         classBar.setOrientation(LinearLayout.HORIZONTAL);
         classBar.setBackgroundColor(Color.WHITE);
+        classBar.setGravity(Gravity.CENTER_VERTICAL);
         classBar.setPadding(dp(12), dp(10), dp(12), dp(6));
-        classBar.setWeightSum(2f);
 
-        tyaBtn = new Button(this);
-        tyaBtn.setText("TYA");
-        tyaBtn.setAllCaps(false);
-        tyaBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        tyaBtn.setStateListAnimator(null);
-        tyaBtn.setOnClickListener(v -> { selectedClass = "TYA"; updateTabs(); loadDayWiseList(); });
-        LinearLayout.LayoutParams tp1 = new LinearLayout.LayoutParams(0, dp(38), 1f);
-        tp1.setMargins(0, 0, dp(6), 0);
-        classBar.addView(tyaBtn, tp1);
+        classSpinner = new Spinner(this);
+        classSpinner.setBackground(roundedBg(Color.parseColor("#F8FAFC"), 8, COLOR_BORDER));
+        classAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, classList);
+        classSpinner.setAdapter(classAdapter);
+        classSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                if (pos >= 0 && pos < classList.size()) {
+                    String chosen = classList.get(pos);
+                    if (!chosen.equals(selectedClass)) {
+                        selectedClass = chosen;
+                        prefs.edit().putString(KEY_SELECTED_CLASS, selectedClass).apply();
+                        refreshClassUI();
+                    }
+                }
+            }
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {}
+        });
+        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        spLp.setMargins(0, 0, dp(8), 0);
+        classBar.addView(classSpinner, spLp);
 
-        tybBtn = new Button(this);
-        tybBtn.setText("TYB");
-        tybBtn.setAllCaps(false);
-        tybBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        tybBtn.setStateListAnimator(null);
-        tybBtn.setOnClickListener(v -> { selectedClass = "TYB"; updateTabs(); loadDayWiseList(); });
-        LinearLayout.LayoutParams tp2 = new LinearLayout.LayoutParams(0, dp(38), 1f);
-        tp2.setMargins(dp(6), 0, 0, 0);
-        classBar.addView(tybBtn, tp2);
+        addClassBtn = new Button(this);
+        addClassBtn.setText("+ Add Class");
+        addClassBtn.setAllCaps(false);
+        addClassBtn.setTextColor(Color.WHITE);
+        addClassBtn.setTextSize(12);
+        addClassBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        addClassBtn.setBackground(roundedBg(COLOR_PRIMARY, 8, 0));
+        addClassBtn.setPadding(dp(12), 0, dp(12), 0);
+        addClassBtn.setStateListAnimator(null);
+        addClassBtn.setOnClickListener(v -> showAddClassDialog());
+        classBar.addView(addClassBtn, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)));
 
         root.addView(classBar);
+
+        // Student Actions Row: Import & Show Students List
+        LinearLayout stuBar = new LinearLayout(this);
+        stuBar.setOrientation(LinearLayout.HORIZONTAL);
+        stuBar.setBackgroundColor(Color.WHITE);
+        stuBar.setPadding(dp(12), dp(4), dp(12), dp(8));
+        stuBar.setWeightSum(2f);
+
+        importStuBtn = new Button(this);
+        importStuBtn.setText("Import Student List");
+        importStuBtn.setAllCaps(false);
+        importStuBtn.setTextColor(COLOR_ACCENT);
+        importStuBtn.setTextSize(12);
+        importStuBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        importStuBtn.setBackground(roundedBg(Color.parseColor("#EBF8FF"), 8, Color.parseColor("#BEE3F8")));
+        importStuBtn.setStateListAnimator(null);
+        importStuBtn.setOnClickListener(v -> {
+            if (ensureClassSelected()) pickStudentsCsv();
+        });
+        LinearLayout.LayoutParams sp1 = new LinearLayout.LayoutParams(0, dp(36), 1f);
+        sp1.setMargins(0, 0, dp(6), 0);
+        stuBar.addView(importStuBtn, sp1);
+
+        showStuBtn = new Button(this);
+        showStuBtn.setText("Show Student List");
+        showStuBtn.setAllCaps(false);
+        showStuBtn.setTextColor(COLOR_TEXT);
+        showStuBtn.setTextSize(12);
+        showStuBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        showStuBtn.setBackground(roundedBg(Color.parseColor("#EDF2F7"), 8, COLOR_BORDER));
+        showStuBtn.setStateListAnimator(null);
+        showStuBtn.setOnClickListener(v -> {
+            if (ensureClassSelected()) showStudentsList();
+        });
+        LinearLayout.LayoutParams sp2 = new LinearLayout.LayoutParams(0, dp(36), 1f);
+        sp2.setMargins(dp(6), 0, 0, 0);
+        stuBar.addView(showStuBtn, sp2);
+
+        root.addView(stuBar);
 
         // Month Navigator
         LinearLayout monthBar = new LinearLayout(this);
         monthBar.setOrientation(LinearLayout.HORIZONTAL);
         monthBar.setBackgroundColor(Color.WHITE);
         monthBar.setGravity(Gravity.CENTER_VERTICAL);
-        monthBar.setPadding(dp(12), dp(4), dp(12), dp(10));
+        monthBar.setPadding(dp(12), dp(2), dp(12), dp(10));
 
         Button prevBtn = new Button(this);
         prevBtn.setText("‹ Prev");
@@ -197,20 +309,153 @@ public class DayWiseAttendanceActivity extends Activity {
         ));
 
         setContentView(root);
-        updateTabs();
     }
 
-    void updateTabs() {
-        boolean isA = "TYA".equals(selectedClass);
-        tyaBtn.setTextColor(isA ? Color.WHITE : COLOR_MUTED);
-        tyaBtn.setBackground(roundedBg(isA ? COLOR_PRIMARY : Color.parseColor("#EDF2F7"), 10, 0));
-        tybBtn.setTextColor(!isA ? Color.WHITE : COLOR_MUTED);
-        tybBtn.setBackground(roundedBg(!isA ? COLOR_PRIMARY : Color.parseColor("#EDF2F7"), 10, 0));
+    boolean ensureClassSelected() {
+        if (selectedClass.isEmpty()) {
+            Toast.makeText(this, "Tap '+ Add Class' first to create a class.", Toast.LENGTH_SHORT).show();
+            showAddClassDialog();
+            return false;
+        }
+        return true;
+    }
+
+    void showAddClassDialog() {
+        EditText input = new EditText(this);
+        input.setHint("e.g. SY-CSE, BTech-ECE, Division A");
+        input.setSingleLine(true);
+        LinearLayout box = new LinearLayout(this);
+        box.setPadding(dp(20), dp(12), dp(20), dp(4));
+        box.addView(input, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ));
+
+        new AlertDialog.Builder(this)
+            .setTitle("Add New Class")
+            .setView(box)
+            .setPositiveButton("Add", (d, w) -> {
+                String name = input.getText().toString().replace(",", "").trim();
+                if (name.isEmpty()) {
+                    Toast.makeText(this, "Please enter a valid class name.", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (!classList.contains(name)) {
+                    classList.add(name);
+                    classAdapter.notifyDataSetChanged();
+                }
+                selectedClass = name;
+                saveClassList();
+                classSpinner.setSelection(classList.indexOf(name));
+                refreshClassUI();
+                Toast.makeText(this, "Added class: " + name, Toast.LENGTH_SHORT).show();
+            })
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
+    void refreshClassUI() {
+        if (selectedClass.isEmpty()) {
+            importStuBtn.setText("Import Student List");
+            showStuBtn.setText("Show Student List");
+            listContainer.removeAllViews();
+            TextView empty = new TextView(this);
+            empty.setText("No classes added yet. Tap '+ Add Class' above to get started.");
+            empty.setTextColor(COLOR_MUTED);
+            empty.setTextSize(14);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(dp(20), dp(48), dp(20), dp(20));
+            listContainer.addView(empty);
+            return;
+        }
+
+        int idx = classList.indexOf(selectedClass);
+        if (idx >= 0) classSpinner.setSelection(idx);
+
+        importStuBtn.setText("Import " + selectedClass + " List");
+        showStuBtn.setText("Show " + selectedClass + " List");
+        loadDayWiseList();
+    }
+
+    void pickStudentsCsv() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.setType("*/*");
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        startActivityForResult(i, PICK_STUDENTS_CLASS);
+    }
+
+    void importStudentsForClass(Uri uri) {
+        try {
+            BufferedReader br = new BufferedReader(new InputStreamReader(getContentResolver().openInputStream(uri), "UTF-8"));
+            String line;
+            int n = 0;
+            boolean first = true;
+            SQLiteDatabase w = db.getWritableDatabase();
+
+            while ((line = br.readLine()) != null) {
+                if (first) line = line.replace("\uFEFF", "");
+                if (line.trim().isEmpty()) continue;
+                String[] a = line.split(",", -1);
+                if (first && a[0].toLowerCase(Locale.ROOT).contains("roll")) { first = false; continue; }
+                first = false;
+                if (a.length < 2) continue;
+
+                String roll = a[0].trim();
+                String name = a[1].trim();
+                String sp = a.length >= 3 ? a[2].trim() : "";
+                String pp = a.length >= 4 ? a[3].trim() : "";
+                if (roll.isEmpty() || name.isEmpty()) continue;
+
+                ContentValues v = new ContentValues();
+                v.put("roll", roll);
+                v.put("name", name);
+                v.put("student", sp);
+                v.put("parent", pp);
+                v.put("class_name", selectedClass);
+                w.insertWithOnConflict("students", null, v, SQLiteDatabase.CONFLICT_REPLACE);
+                n++;
+            }
+            br.close();
+            Toast.makeText(this, n + " students imported into " + selectedClass, Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "Import failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    void showStudentsList() {
+        Cursor c = db.getReadableDatabase().rawQuery(
+            "SELECT roll, name, student, parent FROM students WHERE class_name=? ORDER BY CAST(roll AS INTEGER), roll",
+            new String[]{selectedClass}
+        );
+        StringBuilder sb = new StringBuilder();
+        int count = 0;
+        while (c.moveToNext()) {
+            count++;
+            String roll = c.getString(0);
+            String name = c.getString(1);
+            String sp = c.getString(2) != null ? c.getString(2) : "";
+            String pp = c.getString(3) != null ? c.getString(3) : "";
+            sb.append(roll).append("  —  ").append(name);
+            if (!sp.isEmpty() || !pp.isEmpty()) {
+                sb.append("\nS: ").append(sp).append("  |  P: ").append(pp);
+            }
+            sb.append("\n\n");
+        }
+        c.close();
+
+        new AlertDialog.Builder(this)
+            .setTitle(selectedClass + " Students (" + count + ")")
+            .setMessage(count == 0
+                ? "No students found in " + selectedClass + ". Tap 'Import " + selectedClass + " List' first."
+                : sb.toString())
+            .setPositiveButton("OK", null)
+            .show();
     }
 
     void loadDayWiseList() {
         monthTv.setText(monthLabel());
         listContainer.removeAllViews();
+
+        if (selectedClass.isEmpty()) return;
 
         String prefix = monthPrefix() + "%";
         SQLiteDatabase r = db.getReadableDatabase();
@@ -321,7 +566,6 @@ public class DayWiseAttendanceActivity extends Activity {
         SQLiteDatabase r = db.getReadableDatabase();
         String prefix = monthPrefix() + "%";
 
-        // 1. Get sorted unique dates recorded this month
         ArrayList<String> days = new ArrayList<>();
         Cursor dc = r.rawQuery(
             "SELECT DISTINCT day FROM attendance WHERE class_name=? AND day LIKE ? ORDER BY day",
@@ -335,7 +579,6 @@ public class DayWiseAttendanceActivity extends Activity {
             return;
         }
 
-        // 2. Load attendance lookup map: roll -> (day -> present)
         HashMap<String, HashMap<String, Integer>> map = new HashMap<>();
         Cursor ac = r.rawQuery(
             "SELECT roll, day, present FROM attendance WHERE class_name=? AND day LIKE ?",
@@ -349,12 +592,10 @@ public class DayWiseAttendanceActivity extends Activity {
         }
         ac.close();
 
-        // 3. Build Excel-compatible CSV header
         StringBuilder csv = new StringBuilder("Roll No.,Student Name");
         for (String d : days) csv.append(",").append(d.substring(8));
         csv.append(",Total Present,Total Lectures,Attendance %\n");
 
-        // 4. Fill each student row
         Cursor sc = r.rawQuery(
             "SELECT roll, name FROM students WHERE class_name=? ORDER BY CAST(roll AS INTEGER), roll",
             new String[]{selectedClass}
@@ -399,7 +640,11 @@ public class DayWiseAttendanceActivity extends Activity {
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
-        if (req == SAVE_MONTHLY_CSV && res == RESULT_OK && data != null && data.getData() != null) {
+        if (res != RESULT_OK || data == null || data.getData() == null) return;
+
+        if (req == PICK_STUDENTS_CLASS) {
+            importStudentsForClass(data.getData());
+        } else if (req == SAVE_MONTHLY_CSV) {
             try (OutputStream os = getContentResolver().openOutputStream(data.getData())) {
                 os.write(pendingCsv.getBytes("UTF-8"));
                 Toast.makeText(this, "Monthly Excel sheet saved!", Toast.LENGTH_LONG).show();
