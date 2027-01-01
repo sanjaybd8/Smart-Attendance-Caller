@@ -269,6 +269,11 @@ public class MainActivity extends Activity {
             toggleDrawer(false);
             startActivity(new Intent(this, NotesActivity.class));
         });
+
+        addDrawerItem("AI Phone Agent", () -> {
+            toggleDrawer(false);
+            startActivity(new Intent(this, AgentActivity.class));
+        });
        
         container.addView(drawerPanel, new FrameLayout.LayoutParams(
             drawerWidth, FrameLayout.LayoutParams.MATCH_PARENT
