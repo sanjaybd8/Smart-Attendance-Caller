@@ -6,6 +6,14 @@
     <uses-permission android:name="android.permission.VIBRATE"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
+    <!-- Permissions -->
+<uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
+<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+<uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+<uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+
+
 
     <application
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
@@ -27,7 +35,11 @@
         <activity android:name=".DayWiseAttendanceActivity" android:exported="false"/>
         <activity android:name=".QrAttendanceActivity" android:exported="false"/>
      
-
+<activity
+    android:name=".BleAttendanceActivity"
+    android:exported="false"
+    android:screenOrientation="portrait" />
+        
         <receiver android:name=".TimetableAlarmReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED"/>
