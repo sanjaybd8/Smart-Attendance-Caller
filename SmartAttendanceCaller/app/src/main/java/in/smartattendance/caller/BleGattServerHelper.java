@@ -12,7 +12,9 @@ import android.bluetooth.BluetoothManager;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 import org.json.JSONObject;
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Locale;
@@ -21,6 +23,9 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArraySet;
 
 public class BleGattServerHelper {
+    private static final String TAG = "BLE_GATT";
+    private static final int MAX_BUFFER_BYTES = 4096;
+
     public static final UUID SERVICE_UUID =
         UUID.fromString("0000FD01-0000-1000-8000-00805F9B34FB");
     public static final UUID TOKEN_CHAR_UUID =
@@ -39,8 +44,15 @@ public class BleGattServerHelper {
         public final int rssi;
         public final long receivedAtMs;
 
-        public CheckInPayload(String roll, String name, String className,
-                              String deviceId, String token, int rssi, long receivedAtMs) {
+        public CheckInPayload(
+            String roll,
+            String name,
+            String className,
+            String deviceId,
+            String token,
+            int rssi,
+            long receivedAtMs
+        ) {
             this.roll = roll;
             this.name = name;
             this.className = className;
@@ -75,19 +87,30 @@ public class BleGattServerHelper {
     private final HashMap<String, CheckInPayload> checkInsByRoll = new HashMap<>();
     private final HashMap<String, String> rollByDeviceId = new HashMap<>();
     private final Set<String> subscribedDevices = new CopyOnWriteArraySet<>();
+    private final HashMap<String, ByteArrayOutputStream> preparedWriteBuffers = new HashMap<>();
+    private final HashMap<String, ByteArrayOutputStream> streamWriteBuffers = new HashMap<>();
 
     private final BluetoothGattServerCallback gattCallback = new BluetoothGattServerCallback() {
         @Override
         public void onConnectionStateChange(BluetoothDevice device, int status, int newState) {
             if (device != null && newState == BluetoothGatt.STATE_DISCONNECTED) {
-                subscribedDevices.remove(device.getAddress());
+                String addr = device.getAddress();
+                subscribedDevices.remove(addr);
+                synchronized (stateLock) {
+                    preparedWriteBuffers.remove(addr);
+                    streamWriteBuffers.remove(addr);
+                }
             }
         }
 
         @Override
         @SuppressLint("MissingPermission")
-        public void onCharacteristicReadRequest(BluetoothDevice device, int requestId, int offset,
-                                                BluetoothGattCharacteristic characteristic) {
+        public void onCharacteristicReadRequest(
+            BluetoothDevice device,
+            int requestId,
+            int offset,
+            BluetoothGattCharacteristic characteristic
+        ) {
             if (gattServer == null || characteristic == null) return;
             if (!TOKEN_CHAR_UUID.equals(characteristic.getUuid())) {
                 gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, 0, null);
@@ -105,8 +128,12 @@ public class BleGattServerHelper {
 
         @Override
         @SuppressLint("MissingPermission")
-        public void onDescriptorReadRequest(BluetoothDevice device, int requestId, int offset,
-                                            BluetoothGattDescriptor descriptor) {
+        public void onDescriptorReadRequest(
+            BluetoothDevice device,
+            int requestId,
+            int offset,
+            BluetoothGattDescriptor descriptor
+        ) {
             if (gattServer == null || descriptor == null) return;
             byte[] value = descriptor.getValue() != null ? descriptor.getValue() : new byte[0];
             if (offset >= value.length) {
@@ -120,10 +147,15 @@ public class BleGattServerHelper {
 
         @Override
         @SuppressLint("MissingPermission")
-        public void onDescriptorWriteRequest(BluetoothDevice device, int requestId,
-                                             BluetoothGattDescriptor descriptor,
-                                             boolean preparedWrite, boolean responseNeeded,
-                                             int offset, byte[] value) {
+        public void onDescriptorWriteRequest(
+            BluetoothDevice device,
+            int requestId,
+            BluetoothGattDescriptor descriptor,
+            boolean preparedWrite,
+            boolean responseNeeded,
+            int offset,
+            byte[] value
+        ) {
             if (gattServer == null || descriptor == null) return;
             if (CCCD_UUID.equals(descriptor.getUuid()) && value != null && value.length >= 2) {
                 descriptor.setValue(value);
@@ -143,10 +175,15 @@ public class BleGattServerHelper {
 
         @Override
         @SuppressLint("MissingPermission")
-        public void onCharacteristicWriteRequest(BluetoothDevice device, int requestId,
-                                                 BluetoothGattCharacteristic characteristic,
-                                                 boolean preparedWrite, boolean responseNeeded,
-                                                 int offset, byte[] value) {
+        public void onCharacteristicWriteRequest(
+            BluetoothDevice device,
+            int requestId,
+            BluetoothGattCharacteristic characteristic,
+            boolean preparedWrite,
+            boolean responseNeeded,
+            int offset,
+            byte[] value
+        ) {
             if (gattServer == null || characteristic == null) return;
             if (!CHECKIN_CHAR_UUID.equals(characteristic.getUuid())) {
                 if (responseNeeded) {
@@ -154,6 +191,24 @@ public class BleGattServerHelper {
                 }
                 return;
             }
+
+            String addr = device != null ? device.getAddress() : "unknown";
+
+            if (preparedWrite) {
+                boolean overflow = appendBuffer(preparedWriteBuffers, addr, value);
+                if (overflow) {
+                    if (responseNeeded) {
+                        gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_ATTRIBUTE_LENGTH, offset, null);
+                    }
+                    notifyRejected("PAYLOAD_TOO_LARGE", "", "");
+                    return;
+                }
+                if (responseNeeded) {
+                    gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value);
+                }
+                return;
+            }
+
             if (value == null || value.length == 0) {
                 if (responseNeeded) {
                     gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_ATTRIBUTE_LENGTH, offset, null);
@@ -162,18 +217,139 @@ public class BleGattServerHelper {
                 return;
             }
 
-            ValidationResult result = validateAndStoreCheckIn(new String(value, StandardCharsets.UTF_8).trim());
-            if (responseNeeded) {
-                int status = result.accepted ? BluetoothGatt.GATT_SUCCESS : BluetoothGatt.GATT_FAILURE;
-                gattServer.sendResponse(device, requestId, status, offset, result.reason.getBytes(StandardCharsets.UTF_8));
+            // Reassemble MTU-split chunks delimited by '\n' (or process immediately if single complete JSON)
+            String completeJson = null;
+            boolean overflow = false;
+            synchronized (stateLock) {
+                ByteArrayOutputStream buf = streamWriteBuffers.get(addr);
+                boolean hasPartial = (buf != null && buf.size() > 0);
+                int newlineIdx = indexOfByte(value, (byte) '\n');
+
+                if (!hasPartial && newlineIdx < 0) {
+                    String candidate = new String(value, StandardCharsets.UTF_8).trim();
+                    if (candidate.startsWith("{") && candidate.endsWith("}")) {
+                        completeJson = candidate;
+                    }
+                }
+
+                if (completeJson == null) {
+                    if (buf == null) {
+                        buf = new ByteArrayOutputStream();
+                        streamWriteBuffers.put(addr, buf);
+                    }
+                    if (buf.size() + value.length > MAX_BUFFER_BYTES) {
+                        streamWriteBuffers.remove(addr);
+                        overflow = true;
+                    } else {
+                        buf.write(value, 0, value.length);
+                        byte[] all = buf.toByteArray();
+                        int endIdx = indexOfByte(all, (byte) '\n');
+                        if (endIdx >= 0) {
+                            completeJson = new String(all, 0, endIdx, StandardCharsets.UTF_8).trim();
+                            ByteArrayOutputStream remainder = new ByteArrayOutputStream();
+                            if (endIdx + 1 < all.length) {
+                                remainder.write(all, endIdx + 1, all.length - (endIdx + 1));
+                            }
+                            if (remainder.size() > 0) streamWriteBuffers.put(addr, remainder);
+                            else streamWriteBuffers.remove(addr);
+                        }
+                    }
+                }
             }
-            if (result.accepted) {
-                mainHandler.post(() -> { if (listener != null) listener.onCheckInAccepted(result.payload); });
-            } else {
-                notifyRejected(result.reason, result.roll, result.deviceId);
+
+            if (overflow) {
+                if (responseNeeded) {
+                    gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_ATTRIBUTE_LENGTH, offset, null);
+                }
+                notifyRejected("PAYLOAD_TOO_LARGE", "", "");
+                return;
             }
+
+            if (completeJson == null) {
+                // Waiting for remaining chunk(s)
+                if (responseNeeded) {
+                    gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, null);
+                }
+                return;
+            }
+
+            processCheckInJson(device, requestId, offset, responseNeeded, completeJson);
+        }
+
+        @Override
+        @SuppressLint("MissingPermission")
+        public void onExecuteWrite(BluetoothDevice device, int requestId, boolean execute) {
+            if (gattServer == null) return;
+            String addr = device != null ? device.getAddress() : "unknown";
+            ByteArrayOutputStream buf;
+            synchronized (stateLock) {
+                buf = preparedWriteBuffers.remove(addr);
+            }
+            if (!execute || buf == null) {
+                gattServer.sendResponse(
+                    device,
+                    requestId,
+                    execute ? BluetoothGatt.GATT_SUCCESS : BluetoothGatt.GATT_FAILURE,
+                    0,
+                    null
+                );
+                return;
+            }
+            String rawJson = new String(buf.toByteArray(), StandardCharsets.UTF_8).trim();
+            processCheckInJson(device, requestId, 0, true, rawJson);
         }
     };
+
+    private boolean appendBuffer(HashMap<String, ByteArrayOutputStream> map, String addr, byte[] value) {
+        synchronized (stateLock) {
+            ByteArrayOutputStream buf = map.get(addr);
+            if (buf == null) {
+                buf = new ByteArrayOutputStream();
+                map.put(addr, buf);
+            }
+            if (value != null && value.length > 0) {
+                if (buf.size() + value.length > MAX_BUFFER_BYTES) {
+                    map.remove(addr);
+                    return true;
+                }
+                buf.write(value, 0, value.length);
+            }
+            return false;
+        }
+    }
+
+    private int indexOfByte(byte[] data, byte target) {
+        for (int i = 0; i < data.length; i++) {
+            if (data[i] == target) return i;
+        }
+        return -1;
+    }
+
+    @SuppressLint("MissingPermission")
+    private void processCheckInJson(
+        BluetoothDevice device,
+        int requestId,
+        int offset,
+        boolean responseNeeded,
+        String rawJson
+    ) {
+        ValidationResult result = validateAndStoreCheckIn(rawJson);
+        if (responseNeeded && gattServer != null) {
+            int status = result.accepted ? BluetoothGatt.GATT_SUCCESS : BluetoothGatt.GATT_FAILURE;
+            gattServer.sendResponse(
+                device,
+                requestId,
+                status,
+                offset,
+                result.reason.getBytes(StandardCharsets.UTF_8)
+            );
+        }
+        if (result.accepted) {
+            mainHandler.post(() -> { if (listener != null) listener.onCheckInAccepted(result.payload); });
+        } else {
+            notifyRejected(result.reason, result.roll, result.deviceId);
+        }
+    }
 
     public BleGattServerHelper(Context context) {
         this.appContext = context.getApplicationContext();
@@ -197,6 +373,8 @@ public class BleGattServerHelper {
             checkInsByRoll.clear();
             rollByDeviceId.clear();
             subscribedDevices.clear();
+            preparedWriteBuffers.clear();
+            streamWriteBuffers.clear();
         }
         try {
             gattServer = bluetoothManager.openGattServer(appContext, gattCallback);
@@ -270,6 +448,8 @@ public class BleGattServerHelper {
             currentToken = "";
             previousToken = "";
             subscribedDevices.clear();
+            preparedWriteBuffers.clear();
+            streamWriteBuffers.clear();
         }
         if (gattServer != null) {
             try { gattServer.clearServices(); } catch (Exception ignored) {}
@@ -288,9 +468,13 @@ public class BleGattServerHelper {
         if (normRoll.isEmpty()) return;
         synchronized (stateLock) {
             checkInsByRoll.put(normRoll, new CheckInPayload(
-                roll.trim(), name == null ? "" : name.trim(),
+                roll.trim(),
+                name == null ? "" : name.trim(),
                 className == null ? activeClassName : className.trim(),
-                "MANUAL", currentToken, 0, System.currentTimeMillis()
+                "MANUAL",
+                currentToken,
+                0,
+                System.currentTimeMillis()
             ));
         }
     }
@@ -310,20 +494,25 @@ public class BleGattServerHelper {
         final boolean accepted;
         final String reason, roll, deviceId;
         final CheckInPayload payload;
+
         ValidationResult(boolean accepted, String reason, String roll, String deviceId, CheckInPayload payload) {
-            this.accepted = accepted; this.reason = reason; this.roll = roll; this.deviceId = deviceId; this.payload = payload;
+            this.accepted = accepted;
+            this.reason = reason;
+            this.roll = roll;
+            this.deviceId = deviceId;
+            this.payload = payload;
         }
     }
 
     private ValidationResult validateAndStoreCheckIn(String rawJson) {
         try {
             JSONObject obj = new JSONObject(rawJson);
-            String rollRaw = obj.optString("roll", "").trim();
-            String name = obj.optString("name", "").trim();
-            String className = obj.optString("className", "").trim();
-            String deviceId = obj.optString("deviceId", "").trim();
-            String token = obj.optString("token", "").trim();
-            int rssi = obj.optInt("rssi", 0);
+            String rollRaw = obj.optString("r", obj.optString("roll", "")).trim();
+            String name = obj.optString("n", obj.optString("name", "")).trim();
+            String className = obj.optString("c", obj.optString("className", "")).trim();
+            String deviceId = obj.optString("d", obj.optString("deviceId", "")).trim();
+            String token = obj.optString("t", obj.optString("token", "")).trim();
+            int rssi = obj.has("s") ? obj.optInt("s", 0) : obj.optInt("rssi", 0);
 
             String normRoll = normalizeRoll(rollRaw);
             if (normRoll.isEmpty() || deviceId.isEmpty() || token.isEmpty()) {
@@ -348,14 +537,20 @@ public class BleGattServerHelper {
                     return new ValidationResult(false, "ROLL_ALREADY_MARKED", normRoll, deviceId, null);
                 }
                 CheckInPayload payload = new CheckInPayload(
-                    rollRaw, name, activeClassName.isEmpty() ? className : activeClassName,
-                    deviceId, token, rssi, System.currentTimeMillis()
+                    rollRaw,
+                    name,
+                    activeClassName.isEmpty() ? className : activeClassName,
+                    deviceId,
+                    token,
+                    rssi,
+                    System.currentTimeMillis()
                 );
                 checkInsByRoll.put(normRoll, payload);
                 rollByDeviceId.put(deviceId, normRoll);
                 return new ValidationResult(true, "OK", normRoll, deviceId, payload);
             }
         } catch (Exception e) {
+            Log.w(TAG, "INVALID_JSON len=" + (rawJson != null ? rawJson.length() : 0) + ": " + rawJson, e);
             return new ValidationResult(false, "INVALID_JSON", "", "", null);
         }
     }
